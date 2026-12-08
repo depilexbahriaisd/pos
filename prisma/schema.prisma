@@ -1,0 +1,155 @@
+// Depilex Salon & Beauty Clinic — Bahria Town Phase 7 POS
+// Supabase PostgreSQL via Prisma 6.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  // Names set by the Vercel ↔ Supabase integration.
+  url       = env("POSTGRES_PRISMA_URL") // Supabase pooler (port 6543, ?pgbouncer=true)
+  directUrl = env("POSTGRES_URL_NON_POOLING") // Supabase direct (port 5432) — used by db push / migrations
+}
+
+enum FiscalEnvironment {
+  SANDBOX
+  PRODUCTION
+}
+
+enum ItemType {
+  SERVICE
+  RETAIL_PRODUCT
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  JAZZCASH_EASYPAISA
+  BANK_TRANSFER
+}
+
+enum SyncStatus {
+  PENDING
+  SYNCED
+  FAILED
+  NOT_APPLICABLE
+}
+
+enum TaxAuthority {
+  PRA
+  FBR
+}
+
+model TaxSettings {
+  id                  String            @id @default("default")
+  branchName          String            @default("Depilex Salon & Beauty Clinic - Bahria Town Phase 7")
+  branchAddress       String            @default("Bahria Town Phase 7, Rawalpindi, Punjab")
+  jurisdiction        String            @default("PUNJAB_PRA")
+  pnTnNumber          String?
+  ntnNumber           String?
+  strnNumber          String?
+  praPosId            String?
+  praApiToken         String?
+  praApiUrl           String            @default("https://ims.pral.com.pk/ims/api/Live/PostData")
+  praEnvironment      FiscalEnvironment @default(SANDBOX)
+  fbrPosId            String?
+  fbrApiToken         String?
+  fbrEnvironment      FiscalEnvironment @default(SANDBOX)
+  serviceTaxRate      Float             @default(5.0) // PRA Punjab sales tax on services
+  goodsTaxRate        Float             @default(18.0) // FBR GST on retail goods
+  taxInclusivePricing Boolean           @default(false)
+  updatedAt           DateTime          @updatedAt
+}
+
+model ServiceItem {
+  id              String            @id @default(cuid())
+  code            String            @unique
+  name            String
+  description     String?
+  category        String
+  itemType        ItemType          @default(SERVICE)
+  basePrice       Float
+  priceDisplay    String
+  isPriceFlexible Boolean           @default(false)
+  durationMins    Int               @default(30)
+  pctOrHsCode     String            @default("9810.0000")
+  customTaxRate   Float?
+  isActive        Boolean           @default(true)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  lineItems       InvoiceLineItem[]
+
+  @@index([category])
+  @@index([isActive])
+}
+
+model Staff {
+  id            String            @id @default(cuid())
+  name          String
+  role          String
+  phone         String
+  commissionPct Float             @default(0)
+  isActive      Boolean           @default(true)
+  lineItems     InvoiceLineItem[]
+}
+
+model Client {
+  id            String    @id @default(cuid())
+  name          String
+  phone         String    @unique
+  notes         String?
+  loyaltyPoints Int       @default(0)
+  createdAt     DateTime  @default(now())
+  invoices      Invoice[]
+}
+
+model Invoice {
+  id                  String            @id @default(cuid())
+  invoiceNumber       String            @unique
+  clientId            String?
+  client              Client?           @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  paymentMethod       PaymentMethod
+  grossItemsAmount    Float
+  itemDiscountsTotal  Float
+  billDiscountAmount  Float
+  netTaxableServices  Float
+  netTaxableGoods     Float
+  praServiceTaxAmount Float
+  fbrGoodsTaxAmount   Float
+  totalTaxAmount      Float
+  grandTotal          Float
+  praInvoiceNumber    String?
+  praStatus           SyncStatus        @default(NOT_APPLICABLE)
+  praResponseLog      String?
+  fbrInvoiceNumber    String?
+  fbrStatus           SyncStatus        @default(NOT_APPLICABLE)
+  fbrResponseLog      String?
+  createdAt           DateTime          @default(now())
+  lineItems           InvoiceLineItem[]
+
+  @@index([createdAt])
+}
+
+model InvoiceLineItem {
+  id            String       @id @default(cuid())
+  invoiceId     String
+  invoice       Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  serviceItemId String
+  serviceItem   ServiceItem  @relation(fields: [serviceItemId], references: [id], onDelete: Restrict)
+  staffId       String?
+  staff         Staff?       @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  itemCode      String
+  itemName      String
+  itemType      ItemType
+  quantity      Int
+  unitPrice     Float
+  lineDiscount  Float // item discount + allocated share of the bill discount
+  taxableAmount Float
+  taxAuthority  TaxAuthority
+  taxRate       Float
+  taxAmount     Float
+  lineTotal     Float
+
+  @@index([invoiceId])
+}
