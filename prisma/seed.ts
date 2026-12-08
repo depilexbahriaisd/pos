@@ -121,8 +121,9 @@ const staff = [
   { id: "staff-p7-06", name: "Nail Technician 1", role: "Manicure & Pedicure", phone: "0300-0000006", commissionPct: 6 },
 ];
 
-async function upsertItem(item: SeedItem, category: string, itemType: ItemType, pctOrHsCode: string): Promise<boolean> {
-  const data = {
+function toRow(item: SeedItem, category: string, itemType: ItemType, pctOrHsCode: string) {
+  return {
+    code: item.code,
     name: item.name,
     description: item.description ?? null,
     category,
@@ -134,16 +135,6 @@ async function upsertItem(item: SeedItem, category: string, itemType: ItemType, 
     pctOrHsCode,
     isActive: true,
   };
-  // Add missing items only — never overwrite prices edited in /services.
-  // Run with SEED_OVERWRITE=1 to reset existing items to the seed values.
-  if (process.env.SEED_OVERWRITE === "1") {
-    await prisma.serviceItem.upsert({ where: { code: item.code }, update: data, create: { code: item.code, ...data } });
-    return true;
-  }
-  const existing = await prisma.serviceItem.findUnique({ where: { code: item.code }, select: { id: true } });
-  if (existing) return false;
-  await prisma.serviceItem.create({ data: { code: item.code, ...data } });
-  return true;
 }
 
 async function main() {
@@ -153,21 +144,27 @@ async function main() {
     create: { id: "default" },
   });
 
-  let count = 0;
-  for (const [category, items] of Object.entries(catalog)) {
-    for (const item of items) {
-      if (await upsertItem(item, category, "SERVICE", "9810.0000")) count++;
+  const rows = [
+    ...Object.entries(catalog).flatMap(([category, items]) =>
+      items.map((item) => toRow(item, category, "SERVICE", "9810.0000")),
+    ),
+    ...retailProducts.map((p) => toRow(p, "Retail Products", "RETAIL_PRODUCT", p.pctOrHsCode)),
+  ];
+
+  if (process.env.SEED_OVERWRITE === "1") {
+    // Reset every seeded item to the values in this file.
+    for (const row of rows) {
+      await prisma.serviceItem.upsert({ where: { code: row.code }, update: row, create: row });
     }
-  }
-  for (const product of retailProducts) {
-    if (await upsertItem(product, "Retail Products", "RETAIL_PRODUCT", product.pctOrHsCode)) count++;
-  }
-
-  for (const s of staff) {
-    await prisma.staff.upsert({ where: { id: s.id }, update: {}, create: s });
+    console.log(`Seed: ${rows.length} catalog items reset to seed values.`);
+  } else {
+    // Default: add missing items only — never overwrite prices edited in /services.
+    const added = await prisma.serviceItem.createMany({ data: rows, skipDuplicates: true });
+    console.log(`Seed: ${added.count} new catalog items added (${rows.length - added.count} already existed).`);
   }
 
-  console.log(`Seed: ${count} catalog items added/updated; staff ensured (${staff.length}).`);
+  const staffAdded = await prisma.staff.createMany({ data: staff, skipDuplicates: true });
+  console.log(`Seed: ${staffAdded.count} new staff added.`);
 }
 
 main()
