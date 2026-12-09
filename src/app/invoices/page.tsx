@@ -129,7 +129,8 @@ export default async function InvoicesPage() {
                         invoiceId={inv.id}
                         invoiceNumber={inv.invoiceNumber}
                         totalLabel={formatPKR(inv.grandTotal)}
-                        wasSynced={inv.praStatus === "SYNCED" || inv.fbrStatus === "SYNCED"}
+                        wasSynced={inv.praStatus === "SYNCED"}
+            fbrSynced={inv.fbrStatus === "SYNCED"}
                       />
                     )}
                   </td>

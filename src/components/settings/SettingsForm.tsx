@@ -2,9 +2,10 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import type { FiscalEnvironment } from "@prisma/client";
+import type { FiscalEnvironment, PraSubmissionMode } from "@prisma/client";
 import type { PublicSettings } from "@/lib/settings";
 import { saveSettings, type SettingsInput } from "@/app/actions/settings";
+import { PRA_CLOUD_URLS, PRA_SFD_DEFAULT_URL } from "@/lib/fiscal-response";
 
 const inputCls =
   "w-full rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-brand/20";
@@ -30,6 +31,8 @@ export default function SettingsForm({ initial }: { initial: PublicSettings }) {
     clearPraApiToken: false,
     praApiUrl: initial.praApiUrl,
     praEnvironment: initial.praEnvironment,
+    praSubmissionMode: initial.praSubmissionMode,
+    praLocalSfdUrl: initial.praLocalSfdUrl ?? "",
     fbrPosId: initial.fbrPosId ?? "",
     fbrApiToken: "",
     clearFbrApiToken: false,
@@ -172,8 +175,70 @@ export default function SettingsForm({ initial }: { initial: PublicSettings }) {
       <Section title="PRA e-IMS (Punjab — services)">
         {text("praPosId", "PRA POS ID", { placeholder: "Numeric POS ID" })}
         {envSelect("praEnvironment")}
-        {text("praApiUrl", "PRA API URL", { className: "sm:col-span-2" })}
-        {tokenField("praApiToken", "clearPraApiToken", initial.hasPraApiToken)}
+        <label className="block sm:col-span-2">
+          <span className="mb-1 block text-xs font-medium text-gray-600">Submission mode</span>
+          <select
+            value={form.praSubmissionMode}
+            onChange={(e) => set("praSubmissionMode", e.target.value as PraSubmissionMode)}
+            className={inputCls}
+          >
+            <option value="CLOUD_API">Cloud API — this server sends invoices to PRA</option>
+            <option value="LOCAL_SFD_BRIDGE">Local SFD — the reception PC sends invoices through the PRA Software Fiscal Device</option>
+          </select>
+        </label>
+
+        {form.praSubmissionMode === "CLOUD_API" ? (
+          <>
+            <label className="block sm:col-span-2">
+              <span className="mb-1 block text-xs font-medium text-gray-600">PRA API URL</span>
+              <input value={form.praApiUrl} onChange={(e) => set("praApiUrl", e.target.value)} className={inputCls} />
+              {form.praApiUrl.trim() !== PRA_CLOUD_URLS[form.praEnvironment] && (
+                <span className="mt-1 block text-xs text-gray-500">
+                  PRA&apos;s published {form.praEnvironment === "PRODUCTION" ? "production" : "sandbox"} address is{" "}
+                  <button
+                    type="button"
+                    onClick={() => set("praApiUrl", PRA_CLOUD_URLS[form.praEnvironment])}
+                    className="break-all font-medium text-brand-dark underline"
+                  >
+                    {PRA_CLOUD_URLS[form.praEnvironment]}
+                  </button>{" "}
+                  (click to use).
+                </span>
+              )}
+            </label>
+            {tokenField("praApiToken", "clearPraApiToken", initial.hasPraApiToken)}
+            <p className="text-xs text-gray-500 sm:col-span-2">
+              PRA accepts production invoices only from an IP address it has whitelisted. This app&apos;s cloud host does not
+              have a fixed address by default, so use Local SFD mode for production unless PRA has whitelisted yours.
+            </p>
+          </>
+        ) : (
+          <>
+            <label className="block sm:col-span-2">
+              <span className="mb-1 block text-xs font-medium text-gray-600">Local SFD URL</span>
+              <input
+                value={form.praLocalSfdUrl}
+                onChange={(e) => set("praLocalSfdUrl", e.target.value)}
+                placeholder={PRA_SFD_DEFAULT_URL}
+                className={inputCls}
+              />
+              {!form.praLocalSfdUrl.trim() && (
+                <button
+                  type="button"
+                  onClick={() => set("praLocalSfdUrl", PRA_SFD_DEFAULT_URL)}
+                  className="mt-1 text-xs font-medium text-brand-dark underline"
+                >
+                  Use the SFD default address
+                </button>
+              )}
+            </label>
+            <p className="text-xs text-gray-500 sm:col-span-2">
+              Checkout must be done in a browser on the PC where the PRA Software Fiscal Device is installed. The POS ID and
+              token are entered in the SFD installer, so no token is needed here. If the SFD cannot be reached the sale is
+              still saved, the receipt shows &quot;Pending PRA Sync&quot;, and the invoice can be retried from its receipt page.
+            </p>
+          </>
+        )}
       </Section>
 
       <Section title="FBR POS (federal — retail goods)">

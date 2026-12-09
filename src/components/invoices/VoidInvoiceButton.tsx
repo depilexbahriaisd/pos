@@ -3,18 +3,28 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { voidInvoice } from "@/app/actions/invoices";
+import { syncViaLocalSfd } from "@/lib/local-sfd";
 
 interface Props {
   invoiceId: string;
   invoiceNumber: string;
   totalLabel: string;
-  /** True when the bill was already reported to PRA and/or FBR. */
+  /** True when the bill was already reported to PRA (a credit note will be sent). */
   wasSynced: boolean;
+  /** True when retail items on the bill were already reported to FBR. */
+  fbrSynced?: boolean;
   /** "link" for table rows, "button" for the receipt page. */
   variant?: "link" | "button";
 }
 
-export default function VoidInvoiceButton({ invoiceId, invoiceNumber, totalLabel, wasSynced, variant = "button" }: Props) {
+export default function VoidInvoiceButton({
+  invoiceId,
+  invoiceNumber,
+  totalLabel,
+  wasSynced,
+  fbrSynced = false,
+  variant = "button",
+}: Props) {
   const router = useRouter();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [reason, setReason] = useState("");
@@ -33,6 +43,7 @@ export default function VoidInvoiceButton({ invoiceId, invoiceNumber, totalLabel
     startTransition(async () => {
       const result = await voidInvoice(invoiceId, reason);
       if (result.ok) {
+        await syncViaLocalSfd(invoiceId); // credit note through the local SFD, when that mode is on
         dialogRef.current?.close();
         router.refresh();
       } else {
@@ -66,7 +77,8 @@ export default function VoidInvoiceButton({ invoiceId, invoiceNumber, totalLabel
           </h2>
           <p className="text-sm text-gray-600">
             This cancels the {totalLabel} sale and issues a credit note. The invoice stays on record but is removed from all
-            revenue and tax totals. {wasSynced ? "A credit note will be sent to PRA / FBR. " : ""}
+            revenue and tax totals. {wasSynced ? "A credit note will be sent to PRA. " : ""}
+            {fbrSynced ? "FBR Digital Invoicing has no credit note, so the retail items must also be adjusted in the FBR portal. " : ""}
             This cannot be undone.
           </p>
           <div>

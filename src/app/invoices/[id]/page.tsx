@@ -45,6 +45,7 @@ export default async function InvoicePage({
     totalTaxAmount: invoice.totalTaxAmount,
     grandTotal: invoice.grandTotal,
     praInvoiceNumber: invoice.praInvoiceNumber,
+    praQrPayload: invoice.praQrPayload,
     praStatus: invoice.praStatus,
     fbrInvoiceNumber: invoice.fbrInvoiceNumber,
     fbrStatus: invoice.fbrStatus,
@@ -77,6 +78,7 @@ export default async function InvoicePage({
       pnTnNumber: settings.pnTnNumber,
       ntnNumber: settings.ntnNumber,
       strnNumber: settings.strnNumber,
+      praPosId: settings.praPosId,
       serviceTaxRate: settings.serviceTaxRate,
       goodsTaxRate: settings.goodsTaxRate,
       taxInclusivePricing: settings.taxInclusivePricing,
@@ -89,6 +91,13 @@ export default async function InvoicePage({
   const canRetrySync = isVoided
     ? due(invoice.praCreditStatus) || due(invoice.fbrCreditStatus)
     : due(invoice.praStatus) || due(invoice.fbrStatus);
+
+  // Latest log entry for anything still waiting, so staff can see why.
+  const lastLine = (log: string | null) => log?.trim().split("\n").pop()?.slice(0, 400) ?? "";
+  const syncIssues = [
+    { label: isVoided ? "PRA credit note" : "PRA", status: isVoided ? invoice.praCreditStatus : invoice.praStatus, detail: lastLine(invoice.praResponseLog) },
+    { label: "FBR", status: isVoided ? invoice.fbrCreditStatus : invoice.fbrStatus, detail: lastLine(invoice.fbrResponseLog) },
+  ].filter((i) => due(i.status));
 
   return (
     <div className="py-2">
@@ -103,7 +112,8 @@ export default async function InvoicePage({
             invoiceId={invoice.id}
             invoiceNumber={invoice.invoiceNumber}
             totalLabel={formatPKR(invoice.grandTotal)}
-            wasSynced={invoice.praStatus === "SYNCED" || invoice.fbrStatus === "SYNCED"}
+            wasSynced={invoice.praStatus === "SYNCED"}
+            fbrSynced={invoice.fbrStatus === "SYNCED"}
           />
         )}
       </ReceiptActions>
@@ -126,6 +136,26 @@ export default async function InvoicePage({
                   .filter(Boolean)
                   .join(" · ")}
           </p>
+          {invoice.fbrStatus === "SYNCED" && (
+            <p className="mt-1 text-xs">
+              Retail items on this bill were reported to FBR ({invoice.fbrInvoiceNumber}). FBR Digital Invoicing has no credit
+              note, so adjust that invoice in the FBR portal.
+            </p>
+          )}
+        </div>
+      )}
+      {syncIssues.length > 0 && (
+        <div className="no-print mx-auto mb-4 w-full max-w-md rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <p className="text-sm font-semibold">Not yet reported to the tax authority</p>
+          {syncIssues.map((issue) => (
+            <p key={issue.label} className="mt-1 break-words">
+              <span className="font-semibold">
+                {issue.label}: {issue.status}
+              </span>
+              {issue.detail ? ` — ${issue.detail}` : ""}
+            </p>
+          ))}
+          <p className="mt-1">The sale is saved and the receipt can be printed. Use the retry button once the problem is fixed.</p>
         </div>
       )}
       <div className="mx-auto w-fit rounded-lg border border-gray-200 shadow-sm print:border-0 print:shadow-none">

@@ -36,6 +36,8 @@ export interface ReceiptData {
   totalTaxAmount: number;
   grandTotal: number;
   praInvoiceNumber: string | null;
+  /** QR string returned by PRA / the SFD; the fiscal invoice number is encoded when absent. */
+  praQrPayload: string | null;
   praStatus: string;
   fbrInvoiceNumber: string | null;
   fbrStatus: string;
@@ -48,6 +50,7 @@ export interface ReceiptData {
     pnTnNumber: string | null;
     ntnNumber: string | null;
     strnNumber: string | null;
+    praPosId: string | null;
     serviceTaxRate: number;
     goodsTaxRate: number;
     taxInclusivePricing: boolean;
@@ -65,6 +68,33 @@ function Line({ left, right, bold = false }: { left: React.ReactNode; right: Rea
     <div className={`flex justify-between gap-2 ${bold ? "font-bold" : ""}`}>
       <span>{left}</span>
       <span className="whitespace-nowrap text-right">{right}</span>
+    </div>
+  );
+}
+
+/** A scannable QR once the authority has issued a fiscal number; a clear "pending" notice until then. */
+function FiscalBlock({
+  title,
+  fiscalNumber,
+  qrValue,
+  pendingLabel,
+}: {
+  title: string;
+  fiscalNumber: string | null;
+  qrValue: string | null;
+  pendingLabel: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col items-center">
+      <p className="font-bold">{title}</p>
+      {fiscalNumber && qrValue ? (
+        <>
+          <QRCodeSVG value={qrValue} size={qrValue.length > 60 ? 120 : 96} level="M" marginSize={2} />
+          <p className="mt-0.5 break-all">{fiscalNumber}</p>
+        </>
+      ) : (
+        <p className="mt-1 border border-dashed border-black px-2 py-1 text-[11px] font-bold">{pendingLabel}</p>
+      )}
     </div>
   );
 }
@@ -102,6 +132,7 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
         {data.branch.pnTnNumber && <p>PNTN: {data.branch.pnTnNumber}</p>}
         {data.branch.ntnNumber && <p>NTN: {data.branch.ntnNumber}</p>}
         {data.branch.strnNumber && <p>STRN: {data.branch.strnNumber}</p>}
+        {data.branch.praPosId && <p>PRA POS ID: {data.branch.praPosId}</p>}
         <p className="mt-1 font-bold">{data.voided ? "CREDIT NOTE" : "SALES TAX INVOICE"}</p>
       </div>
       {data.voided && (
@@ -127,6 +158,8 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
       )}
       <Dash />
       <Line left="Invoice #" right={data.invoiceNumber} />
+      {hasPra && <Line left="PRA Fiscal #" right={data.praInvoiceNumber ?? "Pending PRA Sync"} />}
+      {hasFbr && <Line left="FBR Invoice #" right={data.fbrInvoiceNumber ?? "Pending FBR Sync"} />}
       <Line left="Date" right={dateStr} />
       <Line left="Payment" right={PAYMENT_LABELS[data.paymentMethod]} />
       {data.clientName && <Line left="Client" right={data.clientName} />}
@@ -175,22 +208,23 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
       {/* Fiscal QR codes */}
       <div className="flex justify-around gap-2 text-center text-[10px]">
         {hasPra && (
-          <div className="flex flex-col items-center">
-            <p className="font-bold">PRA e-IMS</p>
-            <QRCodeSVG value={data.praInvoiceNumber ?? data.invoiceNumber} size={92} level="M" marginSize={1} />
-            <p className="mt-0.5 break-all">{data.praInvoiceNumber ?? `Pending (${data.praStatus})`}</p>
-          </div>
+          <FiscalBlock
+            title="PRA e-IMS"
+            fiscalNumber={data.praInvoiceNumber}
+            qrValue={data.praQrPayload ?? data.praInvoiceNumber}
+            pendingLabel="Pending PRA Sync"
+          />
         )}
         {hasFbr && (
-          <div className="flex flex-col items-center">
-            <p className="font-bold">FBR POS</p>
-            <QRCodeSVG value={data.fbrInvoiceNumber ?? data.invoiceNumber} size={92} level="M" marginSize={1} />
-            <p className="mt-0.5 break-all">{data.fbrInvoiceNumber ?? `Pending (${data.fbrStatus})`}</p>
-          </div>
+          <FiscalBlock
+            title="FBR"
+            fiscalNumber={data.fbrInvoiceNumber}
+            qrValue={data.fbrInvoiceNumber}
+            pendingLabel="Pending FBR Sync"
+          />
         )}
       </div>
-      {hasPra && <p className="mt-1 text-center text-[10px]">Verify via PRA &quot;Tax Asaan&quot; app</p>}
-      {hasFbr && <p className="text-center text-[10px]">Verify via FBR &quot;Tax Asaan&quot; app</p>}
+      {hasPra && data.praInvoiceNumber && <p className="mt-1 text-center text-[10px]">Scan to verify this invoice with PRA</p>}
       <Dash />
       <p className="text-center">Thank you for visiting Depilex!</p>
       <p className="text-center text-[10px]">Bahria Town Phase 7, Rawalpindi</p>

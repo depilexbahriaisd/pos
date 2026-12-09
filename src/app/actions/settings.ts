@@ -1,8 +1,9 @@
 "use server";
 
-import type { FiscalEnvironment } from "@prisma/client";
+import type { FiscalEnvironment, PraSubmissionMode } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { localSfdUrlProblem } from "@/lib/fiscal-response";
 
 export interface SettingsInput {
   branchName: string;
@@ -17,6 +18,9 @@ export interface SettingsInput {
   clearPraApiToken: boolean;
   praApiUrl: string;
   praEnvironment: FiscalEnvironment;
+  praSubmissionMode: PraSubmissionMode;
+  /** Address of the PRA Software Fiscal Device (or a bridge to it) on the reception PC. */
+  praLocalSfdUrl: string;
   fbrPosId: string;
   /** Empty string keeps the saved token. */
   fbrApiToken: string;
@@ -30,6 +34,7 @@ export interface SettingsInput {
 export type SaveSettingsResult = { ok: true } | { ok: false; error: string };
 
 const ENVS: FiscalEnvironment[] = ["SANDBOX", "PRODUCTION"];
+const MODES: PraSubmissionMode[] = ["CLOUD_API", "LOCAL_SFD_BRIDGE"];
 const opt = (s: string) => s.trim() || null;
 
 export async function saveSettings(input: SettingsInput): Promise<SaveSettingsResult> {
@@ -45,6 +50,14 @@ export async function saveSettings(input: SettingsInput): Promise<SaveSettingsRe
   if (input.praPosId.trim() && !/^\d+$/.test(input.praPosId.trim())) return { ok: false, error: "PRA POS ID must be numeric." };
   if (input.fbrPosId.trim() && !/^\d+$/.test(input.fbrPosId.trim())) return { ok: false, error: "FBR POS ID must be numeric." };
   if (!/^https:\/\//.test(input.praApiUrl.trim())) return { ok: false, error: "PRA API URL must start with https://" };
+  if (!MODES.includes(input.praSubmissionMode)) return { ok: false, error: "Invalid PRA submission mode." };
+  const localSfdUrl = input.praLocalSfdUrl.trim();
+  if (localSfdUrl) {
+    const problem = localSfdUrlProblem(localSfdUrl);
+    if (problem) return { ok: false, error: problem };
+  } else if (input.praSubmissionMode === "LOCAL_SFD_BRIDGE") {
+    return { ok: false, error: "Enter the Local SFD URL to use Local SFD mode." };
+  }
 
   const data = {
     branchName: input.branchName.trim() || "Depilex Salon & Beauty Clinic - Bahria Town Phase 7",
@@ -56,6 +69,8 @@ export async function saveSettings(input: SettingsInput): Promise<SaveSettingsRe
     praPosId: opt(input.praPosId),
     praApiUrl: input.praApiUrl.trim(),
     praEnvironment: input.praEnvironment,
+    praSubmissionMode: input.praSubmissionMode,
+    praLocalSfdUrl: localSfdUrl || null,
     fbrPosId: opt(input.fbrPosId),
     fbrEnvironment: input.fbrEnvironment,
     serviceTaxRate: input.serviceTaxRate,

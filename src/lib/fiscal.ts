@@ -2,85 +2,74 @@ import "server-only";
 import type { Invoice, InvoiceLineItem, PaymentMethod, SyncStatus, TaxSettings } from "@prisma/client";
 import { prisma } from "./prisma";
 import { fromPaisa, toPaisa } from "./pricing-tax";
+import {
+  FISCAL_TIMEOUT_MS,
+  localSfdUrlProblem,
+  parseFbrDiResponse,
+  parsePraResponse,
+  type FiscalDocumentKind,
+  type LocalSfdJob,
+  type LocalSfdReport,
+  type ParsedFiscalResponse,
+} from "./fiscal-response";
 
 /**
- * PRA e-IMS (Punjab services) and FBR POS (federal goods) real-time invoice reporting.
+ * Real-time invoice reporting.
  *
- * Both systems accept the same "PostData" JSON shape (POSID, USIN, totals, Items[])
- * and return { InvoiceNumber, Code: "100", Response } on success.
- * Service lines are reported to PRA; retail-product lines are reported to FBR.
+ * PRA (Punjab, services) — the "PostData" invoice model from the PRA POS Component
+ * & eIMS user manual. Two routes, chosen by TaxSettings.praSubmissionMode:
+ *   CLOUD_API         this server posts to praApiUrl (Bearer token + POSID header).
+ *   LOCAL_SFD_BRIDGE  the browser on the reception PC posts the same model to the
+ *                     PRA Software Fiscal Device (praLocalSfdUrl) and reports the
+ *                     answer to PATCH /api/invoices/[id]/fiscal-sync. A cloud
+ *                     server cannot reach "localhost" on the reception PC.
+ * A voided invoice that had been reported is followed by a credit invoice:
+ * InvoiceType 3, the credit note number as USIN, the original number as RefUSIN.
  *
- * A voided invoice that had already been reported is followed by a credit note:
- * the same payload with InvoiceType 3, the credit note number as USIN and the
- * original invoice number as RefUSIN.
- *
- * Verify endpoint URLs, PaymentMode and InvoiceType codes against the integration
- * documents issued with your POS IDs before going live.
+ * FBR (federal, retail goods) — Digital Invoicing API, retail lines only.
+ * It has no credit note document, so a voided retail sale that was already
+ * reported has to be adjusted in the FBR portal.
  */
 
-/** PostData InvoiceType: 1 = new sale, 3 = credit note. */
-const INVOICE_TYPE = { SALE: 1, CREDIT: 3 } as const;
-type DocumentKind = keyof typeof INVOICE_TYPE;
+/** PRA InvoiceType: 1 = New, 2 = Debit, 3 = Credit (return / cancelled invoice). */
+const PRA_INVOICE_TYPE = { SALE: 1, CREDIT: 3 } as const;
 
-const FBR_URLS = {
-  SANDBOX: "https://esp.fbr.gov.pk:8244/FBR/v1/api/Live/PostData",
-  PRODUCTION: "https://gw.fbr.gov.pk/imsp/v1/api/Live/PostData",
-} as const;
-
-/** 1 = Cash, 2 = Card, 5 = Mixed/Other (digital wallets & bank transfer). */
-const PAYMENT_MODE: Record<PaymentMethod, number> = {
+/** PRA PaymentMode: 1 Cash, 2 Card, 3 Gift Voucher, 4 Loyalty Card, 5 Mixed, 6 Cheque. */
+const PRA_PAYMENT_MODE: Record<PaymentMethod, number> = {
   CASH: 1,
   CARD: 2,
   JAZZCASH_EASYPAISA: 5,
   BANK_TRANSFER: 5,
 };
 
-const REQUEST_TIMEOUT_MS = 15_000;
+const FBR_DI_URLS = {
+  SANDBOX: "https://gw.fbr.gov.pk/di_data/v1/di/postinvoicedata_sb",
+  PRODUCTION: "https://gw.fbr.gov.pk/di_data/v1/di/postinvoicedata",
+} as const;
+
+/** Sandbox test scenario: goods at standard rate sold to end consumers by a retailer. */
+const FBR_SANDBOX_SCENARIO = "SN026";
 
 type FiscalLine = InvoiceLineItem & { serviceItem: { pctOrHsCode: string } };
 type InvoiceWithLines = Invoice & { lineItems: FiscalLine[] };
-
-interface PostDataItem {
-  ItemCode: string;
-  ItemName: string;
-  Quantity: number;
-  PCTCode: string;
-  TaxRate: number;
-  SaleValue: number;
-  TotalAmount: number;
-  TaxCharged: number;
-  Discount: number;
-  FurtherTax: number;
-  InvoiceType: number;
-  RefUSIN: string | null;
-}
-
-interface PostDataPayload {
-  InvoiceNumber: string;
-  POSID: number;
-  USIN: string;
-  DateTime: string;
-  BuyerNTN: string;
-  BuyerCNIC: string;
-  BuyerName: string;
-  BuyerPhoneNumber: string;
-  TotalBillAmount: number;
-  TotalQuantity: number;
-  TotalSaleValue: number;
-  TotalTaxCharged: number;
-  Discount: number;
-  FurtherTax: number;
-  PaymentMode: number;
-  RefUSIN: string | null;
-  InvoiceType: number;
-  Items: PostDataItem[];
-}
+type Buyer = { name: string; phone: string };
 
 interface SyncOutcome {
   status: SyncStatus;
   fiscalNumber: string | null;
+  qrPayload: string | null;
   log: string;
 }
+
+const stamp = () => `[${new Date().toISOString()}]`;
+const pending = (message: string): SyncOutcome => ({
+  status: "PENDING",
+  fiscalNumber: null,
+  qrPayload: null,
+  log: `${stamp()} ${message}`,
+});
+const due = (s: SyncStatus) => s === "PENDING" || s === "FAILED";
+const appendLog = (prev: string | null, entry: string) => `${prev ? `${prev}\n` : ""}${entry}`.slice(-6000);
 
 function sum(values: number[]): number {
   return fromPaisa(values.reduce((a, v) => a + toPaisa(v), 0));
@@ -102,36 +91,17 @@ function pkDateTime(d: Date): string {
   return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
-function buildPayload(
-  invoice: InvoiceWithLines,
-  lines: FiscalLine[],
-  posId: string,
-  buyer: { name: string; phone: string },
-  kind: DocumentKind,
-): PostDataPayload {
+/* ------------------------------------------------------------------ PRA */
+
+function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: string, buyer: Buyer, kind: FiscalDocumentKind) {
   const isCredit = kind === "CREDIT";
   const refUsin = isCredit ? invoice.invoiceNumber : null;
-  const items: PostDataItem[] = lines.map((l) => ({
-    ItemCode: l.itemCode,
-    ItemName: l.itemName,
-    Quantity: l.quantity,
-    PCTCode: l.serviceItem.pctOrHsCode,
-    TaxRate: l.taxRate,
-    SaleValue: l.taxableAmount,
-    TotalAmount: l.lineTotal,
-    TaxCharged: l.taxAmount,
-    Discount: l.lineDiscount,
-    FurtherTax: 0,
-    InvoiceType: INVOICE_TYPE[kind],
-    RefUSIN: refUsin,
-  }));
-
   return {
     InvoiceNumber: "",
     POSID: Number(posId),
     USIN: isCredit ? (invoice.creditNoteNumber ?? `CN-${invoice.invoiceNumber}`) : invoice.invoiceNumber,
     DateTime: pkDateTime(isCredit ? (invoice.voidedAt ?? new Date()) : invoice.createdAt),
-    BuyerNTN: "",
+    BuyerPNTN: "",
     BuyerCNIC: "",
     BuyerName: buyer.name,
     BuyerPhoneNumber: buyer.phone,
@@ -141,123 +111,286 @@ function buildPayload(
     TotalTaxCharged: sum(lines.map((l) => l.taxAmount)),
     Discount: sum(lines.map((l) => l.lineDiscount)),
     FurtherTax: 0,
-    PaymentMode: PAYMENT_MODE[invoice.paymentMethod],
+    PaymentMode: PRA_PAYMENT_MODE[invoice.paymentMethod],
     RefUSIN: refUsin,
-    InvoiceType: INVOICE_TYPE[kind],
-    Items: items,
+    InvoiceType: PRA_INVOICE_TYPE[kind],
+    Items: lines.map((l) => ({
+      ItemCode: l.itemCode,
+      ItemName: l.itemName,
+      Quantity: l.quantity,
+      PCTCode: l.serviceItem.pctOrHsCode,
+      TaxRate: l.taxRate,
+      SaleValue: l.taxableAmount,
+      TotalAmount: l.lineTotal,
+      TaxCharged: l.taxAmount,
+      Discount: l.lineDiscount,
+      FurtherTax: 0,
+      InvoiceType: PRA_INVOICE_TYPE[kind],
+      RefUSIN: refUsin,
+    })),
   };
 }
 
-async function postInvoice(url: string, token: string, payload: PostDataPayload): Promise<SyncOutcome> {
+const validPosId = (posId: string | null): posId is string => Boolean(posId) && Number.isFinite(Number(posId));
+
+/** Server-side PRA submission. Returns null when the browser handles it (local SFD). */
+async function syncPra(
+  invoice: InvoiceWithLines,
+  lines: FiscalLine[],
+  settings: TaxSettings,
+  buyer: Buyer,
+  kind: FiscalDocumentKind,
+): Promise<SyncOutcome | null> {
+  const what = kind === "CREDIT" ? "credit note" : "invoice";
+  if (lines.length === 0) {
+    return { status: "NOT_APPLICABLE", fiscalNumber: null, qrPayload: null, log: "No service lines on this invoice." };
+  }
+  if (!validPosId(settings.praPosId)) return pending(`PRA POS ID not configured — ${what} queued.`);
+
+  if (settings.praSubmissionMode === "LOCAL_SFD_BRIDGE") {
+    if (!settings.praLocalSfdUrl) return pending(`Local SFD URL not configured — ${what} queued.`);
+    return null;
+  }
+
+  if (!settings.praApiToken) return pending(`PRA API token not configured — ${what} queued.`);
+  return postJson(
+    settings.praApiUrl,
+    { Authorization: `Bearer ${settings.praApiToken}`, POSID: settings.praPosId },
+    buildPraPayload(invoice, lines, settings.praPosId, buyer, kind),
+    parsePraResponse,
+  );
+}
+
+/* ------------------------------------------------------------------ FBR */
+
+/** FBR wants the 7-digit NTN (without the check digit) or a 13-digit CNIC. */
+function sellerNtn(ntn: string | null): string | null {
+  const digits = (ntn ?? "").replace(/\D/g, "");
+  if (digits.length === 8) return digits.slice(0, 7);
+  return digits.length === 7 || digits.length === 13 ? digits : null;
+}
+
+function buildFbrPayload(invoice: InvoiceWithLines, lines: FiscalLine[], settings: TaxSettings, ntn: string, buyer: Buyer) {
+  return {
+    invoiceType: "Sale Invoice",
+    invoiceDate: pkDateTime(invoice.createdAt).slice(0, 10),
+    sellerNTNCNIC: ntn,
+    sellerBusinessName: settings.branchName,
+    sellerProvince: "Punjab",
+    sellerAddress: settings.branchAddress,
+    buyerNTNCNIC: "",
+    buyerBusinessName: buyer.name,
+    buyerProvince: "Punjab",
+    buyerAddress: "",
+    buyerRegistrationType: "Unregistered",
+    invoiceRefNo: "",
+    ...(settings.fbrEnvironment === "SANDBOX" && { scenarioId: FBR_SANDBOX_SCENARIO }),
+    items: lines.map((l) => ({
+      hsCode: l.serviceItem.pctOrHsCode,
+      productDescription: l.itemName,
+      rate: `${l.taxRate}%`,
+      uoM: "Numbers, pieces, units",
+      quantity: l.quantity,
+      totalValues: l.lineTotal,
+      valueSalesExcludingST: l.taxableAmount,
+      fixedNotifiedValueOrRetailPrice: 0,
+      salesTaxApplicable: l.taxAmount,
+      salesTaxWithheldAtSource: 0,
+      extraTax: 0,
+      furtherTax: 0,
+      sroScheduleNo: "",
+      fedPayable: 0,
+      discount: l.lineDiscount,
+      saleType: "Goods at standard rate (default)",
+      sroItemSerialNo: "",
+    })),
+  };
+}
+
+/** Report the retail lines of a sale to FBR Digital Invoicing. */
+async function syncFbr(invoice: InvoiceWithLines, lines: FiscalLine[], settings: TaxSettings, buyer: Buyer): Promise<SyncOutcome> {
+  if (lines.length === 0) {
+    return { status: "NOT_APPLICABLE", fiscalNumber: null, qrPayload: null, log: "No retail lines on this invoice." };
+  }
+  if (!settings.fbrApiToken) return pending("FBR API token not configured — invoice queued.");
+  const ntn = sellerNtn(settings.ntnNumber);
+  if (!ntn) return pending("NTN (7 digits) is needed for FBR Digital Invoicing — set it in Settings. Invoice queued.");
+  return postJson(
+    FBR_DI_URLS[settings.fbrEnvironment],
+    { Authorization: `Bearer ${settings.fbrApiToken}` },
+    buildFbrPayload(invoice, lines, settings, ntn, buyer),
+    parseFbrDiResponse,
+  );
+}
+
+/* ------------------------------------------------------------ transport */
+
+async function postJson(
+  url: string,
+  headers: Record<string, string>,
+  payload: unknown,
+  parse: (httpStatus: number, text: string) => ParsedFiscalResponse,
+): Promise<SyncOutcome> {
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(FISCAL_TIMEOUT_MS),
       cache: "no-store",
     });
     const text = await res.text();
-    let body: { InvoiceNumber?: string; Code?: string | number; Response?: string } = {};
-    try {
-      body = JSON.parse(text) as typeof body;
-    } catch {
-      /* non-JSON response — logged below */
-    }
-    const ok = res.ok && String(body.Code) === "100" && Boolean(body.InvoiceNumber);
-    return {
-      status: ok ? "SYNCED" : "FAILED",
-      fiscalNumber: ok ? (body.InvoiceNumber ?? null) : null,
-      log: `[${new Date().toISOString()}] HTTP ${res.status} ${text.slice(0, 2000)}`,
-    };
+    return { ...parse(res.status, text), log: `${stamp()} HTTP ${res.status} ${text.slice(0, 2000)}` };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { status: "FAILED", fiscalNumber: null, log: `[${new Date().toISOString()}] ${message}` };
+    return { status: "FAILED", fiscalNumber: null, qrPayload: null, log: `${stamp()} ${message}` };
   }
 }
 
-async function syncAuthority(
-  invoice: InvoiceWithLines,
-  lines: FiscalLine[],
-  creds: { posId: string | null; token: string | null; url: string },
-  buyer: { name: string; phone: string },
-  kind: DocumentKind = "SALE",
-): Promise<SyncOutcome> {
-  if (lines.length === 0) {
-    return { status: "NOT_APPLICABLE", fiscalNumber: null, log: "No lines for this authority." };
-  }
-  if (!creds.posId || !creds.token || !Number.isFinite(Number(creds.posId))) {
-    return {
-      status: "PENDING",
-      fiscalNumber: null,
-      log: `[${new Date().toISOString()}] POS ID / API token not configured — ${kind === "CREDIT" ? "credit note" : "invoice"} queued.`,
-    };
-  }
-  return postInvoice(creds.url, creds.token, buildPayload(invoice, lines, creds.posId, buyer, kind));
-}
+/* ------------------------------------------------------------- database */
 
-/**
- * Report an invoice to PRA and/or FBR and store the result.
- * Already-synced authorities are skipped, so this is safe to retry.
- *
- * Voided invoices are never reported as sales. If the sale had already been
- * reported, its credit note is sent instead (praCreditStatus / fbrCreditStatus).
- */
-export async function syncInvoiceToTaxAuthorities(invoiceId: string, settings: TaxSettings): Promise<void> {
-  const invoice = await prisma.invoice.findUnique({
+function loadInvoice(invoiceId: string) {
+  return prisma.invoice.findUnique({
     where: { id: invoiceId },
     include: { lineItems: { include: { serviceItem: { select: { pctOrHsCode: true } } } }, client: true },
   });
+}
+
+const buyerOf = (invoice: { client: { name: string; phone: string } | null }): Buyer => ({
+  name: invoice.client?.name ?? "Walk-in Customer",
+  phone: invoice.client?.phone ?? "",
+});
+
+/**
+ * Report an invoice to PRA and/or FBR from the server and store the result.
+ * Already-synced authorities are skipped, so this is safe to retry.
+ * Never throws for a tax authority being down: the failure is stored on the invoice.
+ *
+ * Voided invoices are never reported as sales. If the sale had already been
+ * reported to PRA, its credit note is sent instead (praCreditStatus).
+ */
+export async function syncInvoiceToTaxAuthorities(invoiceId: string, settings: TaxSettings): Promise<void> {
+  const invoice = await loadInvoice(invoiceId);
   if (!invoice) return;
 
-  const buyer = { name: invoice.client?.name ?? "Walk-in Customer", phone: invoice.client?.phone ?? "" };
+  const buyer = buyerOf(invoice);
   const praLines = invoice.lineItems.filter((l) => l.taxAuthority === "PRA");
   const fbrLines = invoice.lineItems.filter((l) => l.taxAuthority === "FBR");
-  const praCreds = { posId: settings.praPosId, token: settings.praApiToken, url: settings.praApiUrl };
-  const fbrCreds = { posId: settings.fbrPosId, token: settings.fbrApiToken, url: FBR_URLS[settings.fbrEnvironment] };
 
   if (invoice.status === "VOIDED") {
-    const due = (s: SyncStatus) => s === "PENDING" || s === "FAILED";
-    const [praCn, fbrCn] = await Promise.all([
-      due(invoice.praCreditStatus) ? syncAuthority(invoice, praLines, praCreds, buyer, "CREDIT") : null,
-      due(invoice.fbrCreditStatus) ? syncAuthority(invoice, fbrLines, fbrCreds, buyer, "CREDIT") : null,
-    ]);
-    const append = (prev: string | null, o: SyncOutcome) => `${prev ? `${prev}
-` : ""}CREDIT NOTE ${o.log}`.slice(-6000);
-    if (praCn || fbrCn) {
-      await prisma.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          ...(praCn && {
-            praCreditStatus: praCn.status,
-            praCreditNoteNumber: praCn.fiscalNumber,
-            praResponseLog: append(invoice.praResponseLog, praCn),
-          }),
-          ...(fbrCn && {
-            fbrCreditStatus: fbrCn.status,
-            fbrCreditNoteNumber: fbrCn.fiscalNumber,
-            fbrResponseLog: append(invoice.fbrResponseLog, fbrCn),
-          }),
-        },
-      });
-    }
+    const praCn = due(invoice.praCreditStatus) ? await syncPra(invoice, praLines, settings, buyer, "CREDIT") : null;
+    const fbrOpen = due(invoice.fbrCreditStatus);
+    if (!praCn && !fbrOpen) return;
+    await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        ...(praCn && {
+          praCreditStatus: praCn.status,
+          praCreditNoteNumber: praCn.fiscalNumber,
+          praResponseLog: appendLog(invoice.praResponseLog, `CREDIT NOTE ${praCn.log}`),
+        }),
+        ...(fbrOpen && {
+          fbrCreditStatus: "NOT_APPLICABLE",
+          fbrResponseLog: appendLog(
+            invoice.fbrResponseLog,
+            `${stamp()} FBR Digital Invoicing has no credit note document — adjust this invoice in the FBR portal.`,
+          ),
+        }),
+      },
+    });
     return;
   }
 
   const [pra, fbr] = await Promise.all([
-    invoice.praStatus === "SYNCED"
-      ? null
-      : syncAuthority(invoice, praLines, praCreds, buyer),
-    invoice.fbrStatus === "SYNCED"
-      ? null
-      : syncAuthority(invoice, fbrLines, fbrCreds, buyer),
+    invoice.praStatus === "SYNCED" ? null : syncPra(invoice, praLines, settings, buyer, "SALE"),
+    invoice.fbrStatus === "SYNCED" ? null : syncFbr(invoice, fbrLines, settings, buyer),
   ]);
+  if (!pra && !fbr) return;
 
   await prisma.invoice.update({
     where: { id: invoice.id },
     data: {
-      ...(pra && { praStatus: pra.status, praInvoiceNumber: pra.fiscalNumber, praResponseLog: pra.log }),
+      ...(pra && {
+        praStatus: pra.status,
+        praInvoiceNumber: pra.fiscalNumber,
+        praQrPayload: pra.qrPayload,
+        praResponseLog: pra.log,
+      }),
       ...(fbr && { fbrStatus: fbr.status, fbrInvoiceNumber: fbr.fiscalNumber, fbrResponseLog: fbr.log }),
     },
   });
+}
+
+/* ------------------------------------------------- local SFD (browser) */
+
+function localSfdUrl(settings: TaxSettings): string | null {
+  if (settings.praSubmissionMode !== "LOCAL_SFD_BRIDGE" || !settings.praLocalSfdUrl) return null;
+  return localSfdUrlProblem(settings.praLocalSfdUrl) ? null : settings.praLocalSfdUrl;
+}
+
+/** Which PRA document, if any, is still waiting to go through the local SFD. */
+function localSfdKind(invoice: Pick<Invoice, "status" | "praStatus" | "praCreditStatus">): FiscalDocumentKind | null {
+  if (invoice.status === "VOIDED") return due(invoice.praCreditStatus) ? "CREDIT" : null;
+  return due(invoice.praStatus) ? "SALE" : null;
+}
+
+/** The PRA document the browser should post to the local SFD, or null if there is nothing to send. */
+export async function buildLocalSfdJob(invoiceId: string, settings: TaxSettings): Promise<LocalSfdJob | null> {
+  const url = localSfdUrl(settings);
+  if (!url || !validPosId(settings.praPosId)) return null;
+  const invoice = await loadInvoice(invoiceId);
+  if (!invoice) return null;
+  const kind = localSfdKind(invoice);
+  const lines = invoice.lineItems.filter((l) => l.taxAuthority === "PRA");
+  if (!kind || lines.length === 0) return null;
+  return { url, kind, payload: buildPraPayload(invoice, lines, settings.praPosId, buyerOf(invoice), kind) };
+}
+
+export type RecordLocalSfdResult =
+  | { ok: true; status: SyncStatus; fiscalNumber: string | null }
+  | { ok: false; httpStatus: 404 | 409; error: string };
+
+/** Store what the local SFD answered (or that it could not be reached). */
+export async function recordLocalSfdResult(
+  invoiceId: string,
+  report: LocalSfdReport,
+  settings: TaxSettings,
+): Promise<RecordLocalSfdResult> {
+  if (settings.praSubmissionMode !== "LOCAL_SFD_BRIDGE") {
+    return { ok: false, httpStatus: 409, error: "PRA submission mode is not Local SFD." };
+  }
+  const invoice = await prisma.invoice.findUnique({
+    where: { id: invoiceId },
+    select: { status: true, praStatus: true, praCreditStatus: true, praResponseLog: true },
+  });
+  if (!invoice) return { ok: false, httpStatus: 404, error: "Invoice not found." };
+  if (localSfdKind(invoice) !== report.kind) {
+    return { ok: false, httpStatus: 409, error: "This invoice has no PRA document of that kind waiting." };
+  }
+
+  const answered = report.httpStatus !== null && report.responseText !== null;
+  const parsed: ParsedFiscalResponse = answered
+    ? parsePraResponse(report.httpStatus!, report.responseText!)
+    : { status: "FAILED", fiscalNumber: null, qrPayload: null };
+  const log = answered
+    ? `${stamp()} Local SFD HTTP ${report.httpStatus} ${report.responseText!.slice(0, 2000)}`
+    : `${stamp()} Local SFD unreachable at ${settings.praLocalSfdUrl ?? "(no URL)"}: ${(report.error ?? "no response").slice(0, 500)}`;
+
+  await prisma.invoice.update({
+    where: { id: invoiceId },
+    data:
+      report.kind === "CREDIT"
+        ? {
+            praCreditStatus: parsed.status,
+            praCreditNoteNumber: parsed.fiscalNumber,
+            praResponseLog: appendLog(invoice.praResponseLog, `CREDIT NOTE ${log}`),
+          }
+        : {
+            praStatus: parsed.status,
+            praInvoiceNumber: parsed.fiscalNumber,
+            praQrPayload: parsed.qrPayload,
+            praResponseLog: log,
+          },
+  });
+  return { ok: true, status: parsed.status, fiscalNumber: parsed.fiscalNumber };
 }

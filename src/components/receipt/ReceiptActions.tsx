@@ -4,6 +4,7 @@ import { useEffect, useRef, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { retryFiscalSync } from "@/app/actions/checkout";
+import { syncViaLocalSfd } from "@/lib/local-sfd";
 
 interface Props {
   invoiceId: string;
@@ -52,6 +53,7 @@ export default function ReceiptActions({
           onClick={() =>
             startTransition(async () => {
               await retryFiscalSync(invoiceId);
+              await syncViaLocalSfd(invoiceId);
               router.refresh();
             })
           }

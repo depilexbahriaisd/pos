@@ -13,7 +13,7 @@ import {
   resolveRange,
   type Period,
 } from "@/lib/dates";
-import { getDrawerTotals, getSalesReport } from "@/lib/reports";
+import { getDrawerTotals, getFiscalSyncSummary, getSalesReport, type FiscalSyncSummary } from "@/lib/reports";
 import { ShareBar, TrendChart } from "@/components/reports/Charts";
 import ZReportForm from "@/components/reports/ZReportForm";
 
@@ -44,8 +44,9 @@ export default async function ReportsPage({
   const today = pkDateString();
   const isDaily = range.period === "daily";
 
-  const [report, settings, drawer, closing] = await Promise.all([
+  const [report, sync, settings, drawer, closing] = await Promise.all([
     getSalesReport(range),
+    getFiscalSyncSummary(range),
     getSettings(),
     isDaily ? getDrawerTotals(range.from) : null,
     isDaily ? prisma.cashClosing.findUnique({ where: { businessDate: businessDateValue(range.from) } }) : null,
@@ -161,6 +162,32 @@ export default async function ReportsPage({
           this period {report.voided.count === 1 ? "is" : "are"} excluded from every figure on this page.
         </p>
       )}
+
+      {/* ---------------- PRA / FBR sync status ---------------- */}
+      <section className={cardCls} aria-labelledby="sync-heading">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="sync-heading" className="font-semibold">
+            Tax Authority Sync
+          </h2>
+          <Link href="/invoices" className="text-xs font-medium text-brand-dark hover:underline">
+            Open invoices to retry →
+          </Link>
+        </div>
+        <div className="mt-2 space-y-2">
+          <SyncRow label="PRA (services)" counts={sync.pra} />
+          <SyncRow label="FBR (retail goods)" counts={sync.fbr} />
+        </div>
+        {sync.creditNotesWaiting > 0 && (
+          <p className="mt-2 text-xs text-red-700">
+            {sync.creditNotesWaiting} voided invoice{sync.creditNotesWaiting === 1 ? "" : "s"} still{" "}
+            {sync.creditNotesWaiting === 1 ? "has" : "have"} a PRA credit note waiting to be sent.
+          </p>
+        )}
+        <p className="mt-2 text-xs text-gray-500">
+          Completed invoices in this period. Pending and failed invoices are included in the sales and tax figures on this page
+          but have not reached the tax authority yet.
+        </p>
+      </section>
 
       {/* ---------------- PRA filing reconciliation ---------------- */}
       <section className="rounded-lg border-2 border-brand bg-white p-4" aria-labelledby="pra-heading">
@@ -411,6 +438,33 @@ function Kpi({ label, value, hint }: { label: string; value: string; hint: strin
       <p className="text-xs text-gray-500">{label}</p>
       <p className="mt-1 text-lg font-semibold">{value}</p>
       <p className="mt-0.5 text-[11px] text-gray-400">{hint}</p>
+    </div>
+  );
+}
+
+const SYNC_BADGES = [
+  { key: "SYNCED", label: "Synced", cls: "bg-green-100 text-green-800" },
+  { key: "PENDING", label: "Pending", cls: "bg-amber-100 text-amber-800" },
+  { key: "FAILED", label: "Failed", cls: "bg-red-100 text-red-800" },
+] as const;
+
+function SyncRow({ label, counts }: { label: string; counts: FiscalSyncSummary["pra"] }) {
+  const total = counts.SYNCED + counts.PENDING + counts.FAILED;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="w-40 font-medium text-gray-700">{label}</span>
+      {total === 0 ? (
+        <span className="rounded bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-500">No invoices</span>
+      ) : (
+        SYNC_BADGES.map((b) => (
+          <span
+            key={b.key}
+            className={`rounded px-2 py-0.5 text-xs font-medium ${counts[b.key] > 0 ? b.cls : "bg-gray-100 text-gray-400"}`}
+          >
+            {b.label} {counts[b.key].toLocaleString("en-PK")}
+          </span>
+        ))
+      )}
     </div>
   );
 }

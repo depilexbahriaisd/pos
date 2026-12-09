@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getSettings, toTaxConfig } from "@/lib/settings";
 import { calculateBill, type BillDiscountInput, type CartLineInput } from "@/lib/pricing-tax";
-import { syncInvoiceToTaxAuthorities } from "@/lib/fiscal";
+import { buildLocalSfdJob, syncInvoiceToTaxAuthorities } from "@/lib/fiscal";
+import type { LocalSfdJob } from "@/lib/fiscal-response";
 import { normalizePhone } from "@/lib/phone";
 
 export interface CheckoutLine {
@@ -26,7 +27,10 @@ export interface CheckoutInput {
   appointmentId?: string | null;
 }
 
-export type CheckoutResult = { ok: true; invoiceId: string } | { ok: false; error: string };
+export type CheckoutResult =
+  /** `localSfd`: the browser must now send the service lines to the PRA SFD on this PC. */
+  | { ok: true; invoiceId: string; localSfd: boolean }
+  | { ok: false; error: string };
 
 const PAYMENT_METHODS: PaymentMethod[] = ["CASH", "CARD", "JAZZCASH_EASYPAISA", "BANK_TRANSFER"];
 const INVOICE_PREFIX = "DPX-P7-";
@@ -192,13 +196,18 @@ export async function createInvoice(input: CheckoutInput): Promise<CheckoutResul
       revalidatePath("/appointments");
     }
 
-    // Report to PRA / FBR. Failures are recorded on the invoice and can be retried.
-    await syncInvoiceToTaxAuthorities(invoiceId, settings);
+    // Report to PRA / FBR. Failures are recorded on the invoice and can be retried;
+    // the sale is already saved, so nothing here may fail the checkout.
+    try {
+      await syncInvoiceToTaxAuthorities(invoiceId, settings);
+    } catch (err) {
+      console.error("Fiscal sync failed after checkout", err);
+    }
 
     revalidatePath("/invoices");
     revalidatePath("/reports");
     revalidatePath("/clients");
-    return { ok: true, invoiceId };
+    return { ok: true, invoiceId, localSfd: hasServices && settings.praSubmissionMode === "LOCAL_SFD_BRIDGE" };
   } catch (err) {
     console.error("createInvoice failed", err);
     return { ok: false, error: "Could not save the invoice. Check the database connection and try again." };
@@ -211,4 +220,12 @@ export async function retryFiscalSync(invoiceId: string): Promise<{ ok: boolean 
   revalidatePath(`/invoices/${invoiceId}`);
   revalidatePath("/invoices");
   return { ok: true };
+}
+
+/**
+ * LOCAL_SFD_BRIDGE: the PRA document this browser should post to the Software
+ * Fiscal Device on the reception PC, or null when nothing is waiting.
+ */
+export async function getLocalSfdJob(invoiceId: string): Promise<LocalSfdJob | null> {
+  return buildLocalSfdJob(invoiceId, await getSettings());
 }

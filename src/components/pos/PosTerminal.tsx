@@ -7,6 +7,7 @@ import { calculateBill, formatPKR, type BillDiscountType, type TaxConfig } from 
 import { PAYMENT_LABELS, type CatalogItem, type StaffOption } from "@/lib/types";
 import { createInvoice } from "@/app/actions/checkout";
 import { formatPhoneInput } from "@/lib/phone";
+import { syncViaLocalSfd } from "@/lib/local-sfd";
 import ClientLookup from "@/components/clients/ClientLookup";
 
 interface CartLine {
@@ -162,6 +163,8 @@ export default function PosTerminal({ items, staff, categories, taxConfig, branc
         appointmentId: appointment?.appointmentId ?? null,
       });
       if (result.ok) {
+        // Local SFD mode: fiscalise on this PC before printing. Never blocks the sale.
+        if (result.localSfd) await syncViaLocalSfd(result.invoiceId);
         clearSale();
         router.push(`/invoices/${result.invoiceId}?print=1`);
       } else {

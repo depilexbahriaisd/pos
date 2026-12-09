@@ -13,7 +13,8 @@ const creditNoteNumberFor = (invoiceNumber: string) => `CN-${invoiceNumber}`;
 /**
  * Void a completed invoice and issue a credit note.
  * The invoice stays on record (status VOIDED) but leaves all revenue totals.
- * If the bill had already been reported to PRA / FBR, a credit note is sent.
+ * If the bill had already been reported to PRA, a credit note is sent
+ * (by this server, or by the browser through the local SFD).
  */
 export async function voidInvoice(invoiceId: string, reason: string): Promise<VoidResult> {
   const voidReason = reason.trim();
@@ -39,7 +40,8 @@ export async function voidInvoice(invoiceId: string, reason: string): Promise<Vo
           voidedAt: new Date(),
           creditNoteNumber: number,
           praCreditStatus: invoice.praStatus === "SYNCED" ? "PENDING" : "NOT_APPLICABLE",
-          fbrCreditStatus: invoice.fbrStatus === "SYNCED" ? "PENDING" : "NOT_APPLICABLE",
+          // FBR Digital Invoicing has no credit note document (see lib/fiscal.ts).
+          fbrCreditStatus: "NOT_APPLICABLE",
         },
       });
       if (updated.count !== 1) throw new VoidError("This invoice has already been voided.");
@@ -57,9 +59,13 @@ export async function voidInvoice(invoiceId: string, reason: string): Promise<Vo
       return number;
     });
 
-    // Send the credit note to PRA / FBR where the sale had been reported.
+    // Send the credit note to PRA where the sale had been reported.
     // A failure is recorded on the invoice and can be retried from the receipt page.
-    await syncInvoiceToTaxAuthorities(invoiceId, await getSettings());
+    try {
+      await syncInvoiceToTaxAuthorities(invoiceId, await getSettings());
+    } catch (err) {
+      console.error("Credit note sync failed", err);
+    }
 
     revalidatePath("/invoices");
     revalidatePath(`/invoices/${invoiceId}`);

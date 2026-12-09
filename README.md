@@ -17,7 +17,7 @@ price/discount overrides, **PRA 5% service tax** + **FBR 18% retail GST**, and 8
 | `/reports` | Sales & tax reports (daily / weekly / monthly / yearly / custom): KPIs, PRA filing reconciliation, payment, category and staff commission breakdowns, Z-Report, CSV export |
 | `/staff` | Add, edit, deactivate stylists and beauticians; commission percentages |
 | `/services` | Catalog & Tax Manager: add/edit services and retail goods, prices, tax overrides, active toggle |
-| `/settings` | PNTN / NTN / STRN, PRA e-IMS & FBR credentials, tax rates, tax-inclusive pricing |
+| `/settings` | PNTN / NTN / STRN, PRA e-IMS (cloud API or local SFD) & FBR credentials, tax rates, tax-inclusive pricing |
 
 ## Setup
 
@@ -47,13 +47,51 @@ Run the self-check: `npm run test:pricing`.
 
 ## PRA / FBR reporting
 
-Service lines are posted to PRA e-IMS and retail lines to FBR POS (the `PostData` JSON format) when the POS ID and token are set in `/settings`.
-Without credentials, invoices are saved with status `PENDING`. Failed or pending invoices can be re-sent from the receipt page.
-**Before going live**, check the endpoint URLs and the `PaymentMode` codes in `src/lib/fiscal.ts` against the integration documents issued with your POS IDs.
+Service lines go to **PRA**; retail product lines go to **FBR**. Without credentials an invoice is saved as `PENDING`.
+A failed or pending invoice never blocks checkout or printing — the receipt shows "Pending PRA Sync" and the invoice can
+be re-sent from its receipt page. `/reports` shows how many invoices in the period are synced, pending or failed.
 
-A voided invoice that had already been synced is followed by a credit note: the same payload with `InvoiceType: 3`,
-the credit note number (`CN-<invoice number>`) as `USIN` and the original invoice number as `RefUSIN`. Check these codes against
-your integration documents too. A failed credit note can be re-sent from the receipt page.
+### PRA — two submission modes (`/settings` → PRA e-IMS)
+
+The payload is the invoice model from the PRA *POS Component & eIMS user manual* (`POSID`, `USIN`, totals, `Items[]`);
+PRA answers `{ "InvoiceNumber": "…", "Code": "100", … }`.
+
+| Mode | Who calls PRA | Needs |
+|---|---|---|
+| `CLOUD_API` (default) | The server posts to the PRA API URL with `Authorization: Bearer <token>` and a `POSID` header, 8-second timeout | PRA POS ID, token. Sandbox: `https://ims.pral.com.pk/ims/sandbox/api/Live/PostData`; production: `…/ims/production/api/Live/PostData`. **PRA only accepts production calls from a whitelisted IP**, and Vercel has no fixed outbound IP unless the project is given static outbound IPs |
+| `LOCAL_SFD_BRIDGE` | The browser on the reception PC posts to the PRA Software Fiscal Device (`praLocalSfdUrl`), then sends the answer to `PATCH /api/invoices/[id]/fiscal-sync`, which stores the fiscal number, QR string, status and raw response | PRA POS ID, Local SFD URL. The token lives in the SFD installer, not in this app |
+
+#### Reception PC setup for `LOCAL_SFD_BRIDGE`
+
+1. Install the PRA Software Fiscal Device ("POS Component") from <https://e.pra.punjab.gov.pk> → eIMS. Choose Sandbox or
+   Production and enter the matching POS ID and token. Leave it running; set it to start with Windows.
+2. In `/settings` choose **Local SFD**, enter the same PRA POS ID, and set the Local SFD URL to
+   `http://localhost:8524/api/IMSFiscal/GetInvoiceNumberByModel` (the SFD's default).
+3. Do checkout in Chrome or Edge **on that PC**. If the browser asks to allow access to devices / apps on this computer or
+   the local network, choose Allow.
+4. Make one test sale. The receipt should show a PRA fiscal number and QR code.
+5. If the receipt page reports `Local SFD unreachable … Failed to fetch` while the SFD is running, the SFD is refusing
+   browser (cross-origin) requests. Install Node.js 18+ and run the bridge on the same PC:
+   `node tools/pra-sfd-bridge.mjs --origin https://<your POS address>`, then set the Local SFD URL to
+   `http://localhost:8525/`. Keep the bridge running (e.g. a Startup-folder shortcut).
+
+A sale made on another device (a phone, another PC) cannot reach the SFD: it is saved as failed and must be retried from
+the reception PC. The Local SFD URL must be `http://localhost…` / `http://127.0.0.1…` or an `https://` address — browsers
+block plain http to any other computer.
+
+### Credit notes
+
+A voided invoice that PRA had accepted is followed by a credit invoice: the same model with `InvoiceType: 3`, the credit
+note number (`CN-<invoice number>`) as `USIN` and the original invoice number as `RefUSIN`, sent through whichever mode
+is selected. A failed credit note can be re-sent from the receipt page.
+
+### FBR — retail goods
+
+Retail lines only are posted to FBR Digital Invoicing (`…/di_data/v1/di/postinvoicedata_sb` in Sandbox,
+`…/postinvoicedata` in Production) once the FBR token and the NTN are set. The payload is built in `src/lib/fiscal.ts`
+(`buildFbrPayload`): unregistered buyer, province Punjab, sale type "Goods at standard rate (default)", sandbox scenario
+`SN026`. **Check these values, each product's HS code and unit of measure in the FBR sandbox before going live.**
+Digital Invoicing has no credit note document, so a voided sale that FBR had accepted must be adjusted in the FBR portal.
 
 ## Reports (`/reports`)
 

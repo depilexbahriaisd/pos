@@ -180,6 +180,15 @@ async function main() {
     create: { id: "default" },
   });
 
+  // The first release shipped a placeholder PRA URL. Move it to the endpoint PRA publishes.
+  const OLD_PRA_URL = "https://ims.pral.com.pk/ims/api/Live/PostData";
+  for (const env of ["SANDBOX", "PRODUCTION"] as const) {
+    await prisma.taxSettings.updateMany({
+      where: { praApiUrl: OLD_PRA_URL, praEnvironment: env },
+      data: { praApiUrl: `https://ims.pral.com.pk/ims/${env === "PRODUCTION" ? "production" : "sandbox"}/api/Live/PostData` },
+    });
+  }
+
   const rows = [
     ...Object.entries(catalog).flatMap(([category, items]) =>
       items.map((item) => toRow(item, category, "SERVICE", "9810.0000")),

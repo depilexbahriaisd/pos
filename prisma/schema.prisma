@@ -17,6 +17,13 @@ enum FiscalEnvironment {
   PRODUCTION
 }
 
+/// How service invoices reach PRA: straight from the server, or through the
+/// PRA Software Fiscal Device installed on the reception PC (called by the browser).
+enum PraSubmissionMode {
+  CLOUD_API
+  LOCAL_SFD_BRIDGE
+}
+
 enum ItemType {
   SERVICE
   RETAIL_PRODUCT
@@ -63,7 +70,9 @@ model TaxSettings {
   strnNumber          String?
   praPosId            String?
   praApiToken         String?
-  praApiUrl           String            @default("https://ims.pral.com.pk/ims/api/Live/PostData")
+  praApiUrl           String            @default("https://ims.pral.com.pk/ims/sandbox/api/Live/PostData")
+  praSubmissionMode   PraSubmissionMode @default(CLOUD_API)
+  praLocalSfdUrl      String? // e.g. http://localhost:8524/api/IMSFiscal/GetInvoiceNumberByModel
   praEnvironment      FiscalEnvironment @default(SANDBOX)
   fbrPosId            String?
   fbrApiToken         String?
@@ -136,6 +145,7 @@ model Invoice {
   praInvoiceNumber    String?
   praStatus           SyncStatus        @default(NOT_APPLICABLE)
   praResponseLog      String?
+  praQrPayload        String? // QR string returned by PRA / the SFD, when it sends one
   fbrInvoiceNumber    String?
   fbrStatus           SyncStatus        @default(NOT_APPLICABLE)
   fbrResponseLog      String?

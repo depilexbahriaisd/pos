@@ -1,5 +1,5 @@
 import "server-only";
-import { Prisma, type PaymentMethod } from "@prisma/client";
+import { Prisma, type PaymentMethod, type SyncStatus } from "@prisma/client";
 import { prisma } from "./prisma";
 import { addDays, pkDayStart, type ReportRange } from "./dates";
 import { roundPKR } from "./pricing-tax";
@@ -250,6 +250,38 @@ function buildTrend(
     }
   }
   return points;
+}
+
+export interface FiscalSyncSummary {
+  /** Completed invoices in the period by reporting status (NOT_APPLICABLE left out). */
+  pra: Record<Exclude<SyncStatus, "NOT_APPLICABLE">, number>;
+  fbr: Record<Exclude<SyncStatus, "NOT_APPLICABLE">, number>;
+  /** Voided invoices whose PRA credit note has not gone through yet. */
+  creditNotesWaiting: number;
+}
+
+/** How many of the period's invoices have reached PRA / FBR. */
+export async function getFiscalSyncSummary(range: ReportRange): Promise<FiscalSyncSummary> {
+  const [pra, fbr, creditNotesWaiting] = await Promise.all([
+    prisma.invoice.groupBy({ by: ["praStatus"], where: inRange(range), _count: { _all: true } }),
+    prisma.invoice.groupBy({ by: ["fbrStatus"], where: inRange(range), _count: { _all: true } }),
+    prisma.invoice.count({
+      where: {
+        status: "VOIDED",
+        createdAt: { gte: range.start, lt: range.end },
+        praCreditStatus: { in: ["PENDING", "FAILED"] },
+      },
+    }),
+  ]);
+  const tally = (rows: { status: SyncStatus; count: number }[]) => {
+    const of = (s: SyncStatus) => rows.find((r) => r.status === s)?.count ?? 0;
+    return { SYNCED: of("SYNCED"), PENDING: of("PENDING"), FAILED: of("FAILED") };
+  };
+  return {
+    pra: tally(pra.map((r) => ({ status: r.praStatus, count: r._count._all }))),
+    fbr: tally(fbr.map((r) => ({ status: r.fbrStatus, count: r._count._all }))),
+    creditNotesWaiting,
+  };
 }
 
 /** Cash vs non-cash takings for one business day (completed invoices only). */
