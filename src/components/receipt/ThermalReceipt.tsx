@@ -39,6 +39,8 @@ export interface ReceiptData {
   praStatus: string;
   fbrInvoiceNumber: string | null;
   fbrStatus: string;
+  /** Set when the invoice has been voided. */
+  voided?: { creditNoteNumber: string | null; voidedAt: string | null; reason: string | null } | null;
   lines: ReceiptLine[];
   branch: {
     name: string;
@@ -100,8 +102,29 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
         {data.branch.pnTnNumber && <p>PNTN: {data.branch.pnTnNumber}</p>}
         {data.branch.ntnNumber && <p>NTN: {data.branch.ntnNumber}</p>}
         {data.branch.strnNumber && <p>STRN: {data.branch.strnNumber}</p>}
-        <p className="mt-1 font-bold">SALES TAX INVOICE</p>
+        <p className="mt-1 font-bold">{data.voided ? "CREDIT NOTE" : "SALES TAX INVOICE"}</p>
       </div>
+      {data.voided && (
+        <div className="my-1.5 border-2 border-black px-1 py-1 text-center">
+          <p className="text-[13px] font-bold">*** VOIDED ***</p>
+          <p>Credit Note #: {data.voided.creditNoteNumber}</p>
+          {data.voided.voidedAt && (
+            <p>
+              {new Date(data.voided.voidedAt).toLocaleString("en-GB", {
+                timeZone: "Asia/Karachi",
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              })}
+            </p>
+          )}
+          {data.voided.reason && <p>Reason: {data.voided.reason}</p>}
+          <p>Original invoice cancelled in full</p>
+        </div>
+      )}
       <Dash />
       <Line left="Invoice #" right={data.invoiceNumber} />
       <Line left="Date" right={dateStr} />

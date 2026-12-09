@@ -9,9 +9,17 @@ interface Props {
   invoiceId: string;
   autoPrint: boolean;
   canRetrySync: boolean;
+  retryLabel?: string;
+  children?: React.ReactNode;
 }
 
-export default function ReceiptActions({ invoiceId, autoPrint, canRetrySync }: Props) {
+export default function ReceiptActions({
+  invoiceId,
+  autoPrint,
+  canRetrySync,
+  retryLabel = "Retry PRA/FBR sync",
+  children,
+}: Props) {
   const router = useRouter();
   const printed = useRef(false);
   const [isPending, startTransition] = useTransition();
@@ -49,9 +57,10 @@ export default function ReceiptActions({ invoiceId, autoPrint, canRetrySync }: P
           }
           className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
         >
-          {isPending ? "Syncing…" : "Retry PRA/FBR sync"}
+          {isPending ? "Syncing…" : retryLabel}
         </button>
       )}
+      {children}
     </div>
   );
 }

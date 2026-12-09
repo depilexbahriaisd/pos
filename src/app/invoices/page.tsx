@@ -3,6 +3,8 @@ import type { SyncStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatPKR } from "@/lib/pricing-tax";
 import { PAYMENT_LABELS } from "@/lib/types";
+import { addDays, formatPkDateTime, pkDateString, pkDayStart } from "@/lib/dates";
+import VoidInvoiceButton from "@/components/invoices/VoidInvoiceButton";
 
 export const dynamic = "force-dynamic";
 
@@ -13,34 +15,45 @@ const STATUS_STYLE: Record<SyncStatus, string> = {
   NOT_APPLICABLE: "bg-gray-100 text-gray-500",
 };
 
-function Status({ status }: { status: SyncStatus }) {
+function Status({ status, prefix = "" }: { status: SyncStatus; prefix?: string }) {
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_STYLE[status]}`}>
+    <span className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_STYLE[status]}`}>
+      {prefix}
       {status === "NOT_APPLICABLE" ? "N/A" : status}
     </span>
   );
 }
 
 export default async function InvoicesPage() {
-  const invoices = await prisma.invoice.findMany({
-    orderBy: { createdAt: "desc" },
-    take: 100,
-    include: { client: { select: { name: true } } },
-  });
-
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
-  const todays = invoices.filter((i) => i.createdAt.toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" }) === today);
-  const sum = (f: (i: (typeof invoices)[number]) => number) => todays.reduce((a, i) => a + f(i), 0);
+  const today = pkDateString();
+  const [invoices, todayTotals] = await Promise.all([
+    prisma.invoice.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      include: { client: { select: { name: true } } },
+    }),
+    // Active revenue only — voided invoices are excluded.
+    prisma.invoice.aggregate({
+      where: { status: "COMPLETED", createdAt: { gte: pkDayStart(today), lt: pkDayStart(addDays(today, 1)) } },
+      _count: { _all: true },
+      _sum: { grandTotal: true, praServiceTaxAmount: true, fbrGoodsTaxAmount: true },
+    }),
+  ]);
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Invoices</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-semibold">Invoices</h1>
+        <Link href="/reports" className="text-sm font-medium text-brand-dark hover:underline">
+          Sales &amp; tax reports →
+        </Link>
+      </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Today's sales" value={formatPKR(sum((i) => i.grandTotal))} />
-        <Stat label="Today's invoices" value={String(todays.length)} />
-        <Stat label="PRA service tax today" value={formatPKR(sum((i) => i.praServiceTaxAmount))} />
-        <Stat label="FBR GST today" value={formatPKR(sum((i) => i.fbrGoodsTaxAmount))} />
+        <Stat label="Today's sales" value={formatPKR(todayTotals._sum.grandTotal ?? 0)} />
+        <Stat label="Today's invoices" value={String(todayTotals._count._all)} />
+        <Stat label="PRA service tax today" value={formatPKR(todayTotals._sum.praServiceTaxAmount ?? 0)} />
+        <Stat label="FBR GST today" value={formatPKR(todayTotals._sum.fbrGoodsTaxAmount ?? 0)} />
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
@@ -53,43 +66,80 @@ export default async function InvoicesPage() {
               <th className="px-3 py-2">Payment</th>
               <th className="px-3 py-2 text-right">Tax</th>
               <th className="px-3 py-2 text-right">Total</th>
+              <th className="px-3 py-2">Status</th>
               <th className="px-3 py-2">PRA</th>
               <th className="px-3 py-2">FBR</th>
+              <th className="px-3 py-2">
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {invoices.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-3 py-8 text-center text-gray-400">
+                <td colSpan={10} className="px-3 py-8 text-center text-gray-400">
                   No invoices yet.
                 </td>
               </tr>
             )}
-            {invoices.map((inv) => (
-              <tr key={inv.id} className="border-t border-gray-100 hover:bg-gray-50">
-                <td className="px-3 py-2 font-mono">
-                  <Link href={`/invoices/${inv.id}`} className="text-brand-dark hover:underline">
-                    {inv.invoiceNumber}
-                  </Link>
-                </td>
-                <td className="whitespace-nowrap px-3 py-2">
-                  {inv.createdAt.toLocaleString("en-GB", { timeZone: "Asia/Karachi", dateStyle: "short", timeStyle: "short" })}
-                </td>
-                <td className="px-3 py-2">{inv.client?.name ?? "Walk-in"}</td>
-                <td className="px-3 py-2">{PAYMENT_LABELS[inv.paymentMethod]}</td>
-                <td className="px-3 py-2 text-right">{formatPKR(inv.totalTaxAmount)}</td>
-                <td className="px-3 py-2 text-right font-semibold">{formatPKR(inv.grandTotal)}</td>
-                <td className="px-3 py-2">
-                  <Status status={inv.praStatus} />
-                </td>
-                <td className="px-3 py-2">
-                  <Status status={inv.fbrStatus} />
-                </td>
-              </tr>
-            ))}
+            {invoices.map((inv) => {
+              const isVoided = inv.status === "VOIDED";
+              return (
+                <tr key={inv.id} className={`border-t border-gray-100 hover:bg-gray-50 ${isVoided ? "text-gray-400" : ""}`}>
+                  <td className="px-3 py-2 font-mono">
+                    <Link href={`/invoices/${inv.id}`} className="text-brand-dark hover:underline">
+                      {inv.invoiceNumber}
+                    </Link>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">{formatPkDateTime(inv.createdAt)}</td>
+                  <td className="px-3 py-2">{inv.client?.name ?? "Walk-in"}</td>
+                  <td className="px-3 py-2">{PAYMENT_LABELS[inv.paymentMethod]}</td>
+                  <td className={`px-3 py-2 text-right ${isVoided ? "line-through" : ""}`}>{formatPKR(inv.totalTaxAmount)}</td>
+                  <td className={`px-3 py-2 text-right font-semibold ${isVoided ? "line-through" : ""}`}>
+                    {formatPKR(inv.grandTotal)}
+                  </td>
+                  <td className="px-3 py-2">
+                    {isVoided ? (
+                      <span title={inv.voidReason ?? undefined}>
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-medium text-red-800">VOIDED</span>
+                        <span className="mt-0.5 block font-mono text-[11px] text-gray-500">{inv.creditNoteNumber}</span>
+                      </span>
+                    ) : (
+                      <span className="rounded bg-green-100 px-1.5 py-0.5 text-[11px] font-medium text-green-800">COMPLETED</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    {isVoided && inv.praCreditStatus !== "NOT_APPLICABLE" ? (
+                      <Status status={inv.praCreditStatus} prefix="CN " />
+                    ) : (
+                      <Status status={inv.praStatus} />
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    {isVoided && inv.fbrCreditStatus !== "NOT_APPLICABLE" ? (
+                      <Status status={inv.fbrCreditStatus} prefix="CN " />
+                    ) : (
+                      <Status status={inv.fbrStatus} />
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    {!isVoided && (
+                      <VoidInvoiceButton
+                        variant="link"
+                        invoiceId={inv.id}
+                        invoiceNumber={inv.invoiceNumber}
+                        totalLabel={formatPKR(inv.grandTotal)}
+                        wasSynced={inv.praStatus === "SYNCED" || inv.fbrStatus === "SYNCED"}
+                      />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+      <p className="text-xs text-gray-500">Showing the latest 100 invoices. “CN” = credit note status for a voided invoice.</p>
     </div>
   );
 }

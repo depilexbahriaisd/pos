@@ -6,6 +6,8 @@ import type { PaymentMethod } from "@prisma/client";
 import { calculateBill, formatPKR, type BillDiscountType, type TaxConfig } from "@/lib/pricing-tax";
 import { PAYMENT_LABELS, type CatalogItem, type StaffOption } from "@/lib/types";
 import { createInvoice } from "@/app/actions/checkout";
+import { formatPhoneInput } from "@/lib/phone";
+import ClientLookup from "@/components/clients/ClientLookup";
 
 interface CartLine {
   lineId: string;
@@ -22,6 +24,36 @@ interface Props {
   categories: string[];
   taxConfig: TaxConfig;
   branchName: string;
+  /** Appointment sent from the schedule board ("Send to POS Cart"). */
+  preload?: PosPreload | null;
+}
+
+export interface PosPreload {
+  appointmentId: string;
+  label: string;
+  clientName: string;
+  clientPhone: string;
+  /** Booked services that are no longer in the active catalog. */
+  missing: number;
+  lines: { itemId: string; staffId: string | null }[];
+}
+
+function preloadCart(preload: PosPreload | null | undefined, items: CatalogItem[], staff: StaffOption[]): CartLine[] {
+  if (!preload) return [];
+  const cart: CartLine[] = [];
+  for (const l of preload.lines) {
+    const item = items.find((i) => i.id === l.itemId);
+    if (!item) continue;
+    cart.push({
+      lineId: `L${cart.length + 1}`,
+      item,
+      quantity: 1,
+      unitPrice: item.basePrice,
+      lineDiscount: 0,
+      staffId: staff.some((s) => s.id === l.staffId) ? l.staffId : null,
+    });
+  }
+  return cart;
 }
 
 const ALL = "All";
@@ -31,17 +63,18 @@ function toNumber(value: string): number {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
-export default function PosTerminal({ items, staff, categories, taxConfig, branchName }: Props) {
+export default function PosTerminal({ items, staff, categories, taxConfig, branchName, preload }: Props) {
   const router = useRouter();
-  const nextId = useRef(1);
+  const nextId = useRef((preload?.lines.length ?? 0) + 1);
+  const [appointment, setAppointment] = useState(preload ?? null);
   const [category, setCategory] = useState<string>(ALL);
   const [search, setSearch] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
+  const [cart, setCart] = useState<CartLine[]>(() => preloadCart(preload, items, staff));
   const [billDiscountType, setBillDiscountType] = useState<BillDiscountType>("AMOUNT");
   const [billDiscountValue, setBillDiscountValue] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
-  const [clientName, setClientName] = useState("");
-  const [clientPhone, setClientPhone] = useState("");
+  const [clientName, setClientName] = useState(preload?.clientName ?? "");
+  const [clientPhone, setClientPhone] = useState(formatPhoneInput(preload?.clientPhone ?? ""));
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -107,6 +140,7 @@ export default function PosTerminal({ items, staff, categories, taxConfig, branc
     setClientPhone("");
     setPaymentMethod("CASH");
     setError(null);
+    setAppointment(null);
   }
 
   function checkout() {
@@ -125,6 +159,7 @@ export default function PosTerminal({ items, staff, categories, taxConfig, branc
         billDiscount: billDiscountValue > 0 ? { type: billDiscountType, value: billDiscountValue } : null,
         paymentMethod,
         client: clientPhone.trim() ? { name: clientName, phone: clientPhone } : null,
+        appointmentId: appointment?.appointmentId ?? null,
       });
       if (result.ok) {
         clearSale();
@@ -216,6 +251,18 @@ export default function PosTerminal({ items, staff, categories, taxConfig, branc
             </button>
           )}
         </div>
+
+        {appointment && (
+          <div className="border-b border-gray-200 bg-brand-light px-4 py-2 text-xs text-gray-700">
+            <span className="font-semibold text-brand-dark">From appointment:</span> {appointment.label}
+            {appointment.missing > 0 && (
+              <span className="mt-0.5 block text-amber-700">
+                {appointment.missing} booked service{appointment.missing === 1 ? " is" : "s are"} no longer in the catalog and
+                {appointment.missing === 1 ? " was" : " were"} not added.
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 space-y-2 overflow-y-auto px-4 py-3">
           {cart.length === 0 && (
@@ -339,21 +386,15 @@ export default function PosTerminal({ items, staff, categories, taxConfig, branc
 
         {/* ---------------- Totals & payment ---------------- */}
         <div className="space-y-3 border-t border-gray-200 px-4 py-3">
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={clientName}
-              onChange={(e) => setClientName(e.target.value)}
-              placeholder="Client name (optional)"
-              className="rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-brand"
-            />
-            <input
-              value={clientPhone}
-              onChange={(e) => setClientPhone(e.target.value)}
-              placeholder="Phone 03xx-xxxxxxx"
-              inputMode="tel"
-              className="rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-brand"
-            />
-          </div>
+          <ClientLookup
+            name={clientName}
+            phone={clientPhone}
+            onChange={(c) => {
+              setClientName(c.name);
+              setClientPhone(c.phone);
+            }}
+            newClientHint="saved to Clients at checkout."
+          />
 
           <div className="flex items-center gap-2">
             <span className="text-sm text-gray-600">Bill discount</span>

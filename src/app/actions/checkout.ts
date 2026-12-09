@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { getSettings, toTaxConfig } from "@/lib/settings";
 import { calculateBill, type BillDiscountInput, type CartLineInput } from "@/lib/pricing-tax";
 import { syncInvoiceToTaxAuthorities } from "@/lib/fiscal";
+import { normalizePhone } from "@/lib/phone";
 
 export interface CheckoutLine {
   lineId: string;
@@ -21,6 +22,8 @@ export interface CheckoutInput {
   billDiscount: BillDiscountInput | null;
   paymentMethod: PaymentMethod;
   client: { name: string; phone: string } | null;
+  /** Appointment this sale came from ("Send to POS Cart"); marked completed on checkout. */
+  appointmentId?: string | null;
 }
 
 export type CheckoutResult = { ok: true; invoiceId: string } | { ok: false; error: string };
@@ -42,6 +45,13 @@ export async function createInvoice(input: CheckoutInput): Promise<CheckoutResul
   try {
     if (!input.lines.length) return { ok: false, error: "Cart is empty." };
     if (!PAYMENT_METHODS.includes(input.paymentMethod)) return { ok: false, error: "Invalid payment method." };
+
+    // Validate the client phone before anything is saved.
+    let phone: string | null = null;
+    if (input.client?.phone.trim()) {
+      phone = normalizePhone(input.client.phone);
+      if (!phone) return { ok: false, error: "Client phone must be a mobile number like 0300-1234567." };
+    }
 
     const settings = await getSettings();
     const ids = [...new Set(input.lines.map((l) => l.serviceItemId))];
@@ -83,14 +93,25 @@ export async function createInvoice(input: CheckoutInput): Promise<CheckoutResul
 
     // Optional client lookup / registration by phone.
     let clientId: string | null = null;
-    const phone = input.client?.phone.replace(/[^\d+]/g, "") ?? "";
     if (phone) {
-      const name = input.client?.name.trim() || "Client";
-      const client = await prisma.client.upsert({
-        where: { phone },
-        update: input.client?.name.trim() ? { name } : {},
-        create: { name, phone },
+      const typedName = input.client?.name.trim() ?? "";
+      // Older records may hold the number without the dash.
+      const existing = await prisma.client.findFirst({
+        where: { phone: { in: [phone, phone.replace("-", "")] } },
+        select: { id: true },
       });
+      const client = existing
+        ? await prisma.client.update({
+            where: { id: existing.id },
+            data: { phone, ...(typedName && { name: typedName }) },
+            select: { id: true },
+          })
+        : await prisma.client.upsert({
+            where: { phone },
+            update: {},
+            create: { name: typedName || "Client", phone },
+            select: { id: true },
+          });
       clientId = client.id;
     }
 
@@ -155,14 +176,28 @@ export async function createInvoice(input: CheckoutInput): Promise<CheckoutResul
     if (clientId) {
       await prisma.client.update({
         where: { id: clientId },
-        data: { loyaltyPoints: { increment: Math.floor(bill.grandTotal / 100) } },
+        data: {
+          loyaltyPoints: { increment: Math.floor(bill.grandTotal / 100) },
+          totalVisits: { increment: 1 },
+          totalSpent: { increment: bill.grandTotal },
+        },
       });
+    }
+
+    if (input.appointmentId) {
+      await prisma.appointment.updateMany({
+        where: { id: input.appointmentId, status: { in: ["BOOKED", "IN_PROGRESS"] } },
+        data: { status: "COMPLETED" },
+      });
+      revalidatePath("/appointments");
     }
 
     // Report to PRA / FBR. Failures are recorded on the invoice and can be retried.
     await syncInvoiceToTaxAuthorities(invoiceId, settings);
 
     revalidatePath("/invoices");
+    revalidatePath("/reports");
+    revalidatePath("/clients");
     return { ok: true, invoiceId };
   } catch (err) {
     console.error("createInvoice failed", err);

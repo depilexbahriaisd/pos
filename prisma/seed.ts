@@ -137,6 +137,42 @@ function toRow(item: SeedItem, category: string, itemType: ItemType, pctOrHsCode
   };
 }
 
+/**
+ * Keep the client directory consistent (safe to run on every deploy):
+ *  - phones saved before the 03XX-XXXXXXX format was enforced get their dash;
+ *  - visit count and total spend are recomputed from completed invoices.
+ */
+async function backfillClients() {
+  const undashed = await prisma.client.findMany({
+    where: { NOT: { phone: { contains: "-" } } },
+    select: { id: true, phone: true },
+  });
+  let reformatted = 0;
+  for (const c of undashed) {
+    let digits = c.phone.replace(/D/g, "");
+    if (digits.startsWith("92") && digits.length === 12) digits = `0${digits.slice(2)}`;
+    if (!/^03d{9}$/.test(digits)) continue;
+    const phone = `${digits.slice(0, 4)}-${digits.slice(4)}`;
+    if (await prisma.client.findUnique({ where: { phone }, select: { id: true } })) continue; // already taken
+    await prisma.client.update({ where: { id: c.id }, data: { phone } });
+    reformatted += 1;
+  }
+
+  const recomputed = await prisma.$executeRaw`
+    UPDATE "Client" c
+    SET "totalVisits" = COALESCE(s.visits, 0), "totalSpent" = COALESCE(s.spent, 0)
+    FROM "Client" c2
+    LEFT JOIN (
+      SELECT "clientId", COUNT(*)::int AS visits, SUM("grandTotal")::float8 AS spent
+      FROM "Invoice"
+      WHERE "status" = 'COMPLETED' AND "clientId" IS NOT NULL
+      GROUP BY "clientId"
+    ) s ON s."clientId" = c2."id"
+    WHERE c."id" = c2."id"
+      AND (c."totalVisits" <> COALESCE(s.visits, 0) OR c."totalSpent" <> COALESCE(s.spent, 0))`;
+  console.log(`Seed: ${reformatted} client phones reformatted, ${recomputed} client totals recomputed.`);
+}
+
 async function main() {
   await prisma.taxSettings.upsert({
     where: { id: "default" },
@@ -163,8 +199,14 @@ async function main() {
     console.log(`Seed: ${added.count} new catalog items added (${rows.length - added.count} already existed).`);
   }
 
-  const staffAdded = await prisma.staff.createMany({ data: staff, skipDuplicates: true });
-  console.log(`Seed: ${staffAdded.count} new staff added.`);
+  // Placeholder staff are only created on a brand-new database. Once the team is
+  // managed in /staff they are never re-added, renamed or reactivated.
+  if ((await prisma.staff.count()) === 0) {
+    const staffAdded = await prisma.staff.createMany({ data: staff, skipDuplicates: true });
+    console.log(`Seed: ${staffAdded.count} placeholder staff added — replace them in /staff.`);
+  }
+
+  await backfillClients();
 }
 
 main()

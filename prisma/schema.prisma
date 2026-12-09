@@ -41,6 +41,18 @@ enum TaxAuthority {
   FBR
 }
 
+enum InvoiceStatus {
+  COMPLETED
+  VOIDED
+}
+
+enum AppointmentStatus {
+  BOOKED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
 model TaxSettings {
   id                  String            @id @default("default")
   branchName          String            @default("Depilex Salon & Beauty Clinic - Bahria Town Phase 7")
@@ -97,9 +109,11 @@ model Staff {
 model Client {
   id            String    @id @default(cuid())
   name          String
-  phone         String    @unique
-  notes         String?
+  phone         String    @unique // stored as 03XX-XXXXXXX
+  notes         String? // hair dye formula, skin allergies, preferences
   loyaltyPoints Int       @default(0)
+  totalVisits   Int       @default(0) // completed (non-voided) invoices
+  totalSpent    Float     @default(0) // sum of grandTotal of completed invoices
   createdAt     DateTime  @default(now())
   invoices      Invoice[]
 }
@@ -125,10 +139,20 @@ model Invoice {
   fbrInvoiceNumber    String?
   fbrStatus           SyncStatus        @default(NOT_APPLICABLE)
   fbrResponseLog      String?
+  status              InvoiceStatus     @default(COMPLETED)
+  voidReason          String?
+  voidedAt            DateTime?
+  creditNoteNumber    String? // CN-<invoiceNumber>
+  // Credit note reporting — only applies when the original bill had been synced.
+  praCreditStatus     SyncStatus        @default(NOT_APPLICABLE)
+  praCreditNoteNumber String?
+  fbrCreditStatus     SyncStatus        @default(NOT_APPLICABLE)
+  fbrCreditNoteNumber String?
   createdAt           DateTime          @default(now())
   lineItems           InvoiceLineItem[]
 
   @@index([createdAt])
+  @@index([status, createdAt])
 }
 
 model InvoiceLineItem {
@@ -152,4 +176,31 @@ model InvoiceLineItem {
   lineTotal     Float
 
   @@index([invoiceId])
+}
+
+model Appointment {
+  id          String            @id @default(cuid())
+  clientName  String
+  clientPhone String
+  serviceIds  String[] // ServiceItem ids
+  staffId     String?
+  scheduledAt DateTime
+  status      AppointmentStatus @default(BOOKED)
+  notes       String?
+  createdAt   DateTime          @default(now())
+
+  @@index([scheduledAt])
+}
+
+/// Daily cash drawer closing (Z-Report). One locked record per business day.
+model CashClosing {
+  id                  String   @id @default(cuid())
+  businessDate        DateTime @unique @db.Date // Pakistan business day
+  openingCash         Float
+  cashSales           Float
+  cardAndDigitalSales Float
+  actualCashCounted   Float
+  variance            Float // actualCashCounted − (openingCash + cashSales)
+  notes               String?
+  closedAt            DateTime @default(now())
 }

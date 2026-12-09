@@ -9,9 +9,13 @@ price/discount overrides, **PRA 5% service tax** + **FBR 18% retail GST**, and 8
 
 | Route | Purpose |
 | --- | --- |
-| `/pos` | Checkout: category tabs, search, cart (qty ±, price override for flexible items, stylist, line & bill discounts), PRA/FBR tax summary |
-| `/invoices` | Invoice list, today's totals, PRA/FBR sync status |
-| `/invoices/[id]` | 80mm thermal receipt with QR codes, print, retry fiscal sync |
+| `/pos` | Checkout: category tabs, search, cart (qty ±, price override for flexible items, stylist, line & bill discounts), PRA/FBR tax summary, quick client lookup by phone or name |
+| `/appointments` | Daily schedule board by stylist: book, edit, cancel, and **Send to POS Cart** (pre-loads services, stylist and client) |
+| `/clients` | Client directory: search, visits, total spend, past invoices, formula / allergy notes |
+| `/invoices` | Invoice list, today's totals, PRA/FBR sync status, **Void / Issue Credit Note** |
+| `/invoices/[id]` | 80mm thermal receipt with QR codes, print, retry fiscal sync, void |
+| `/reports` | Sales & tax reports (daily / weekly / monthly / yearly / custom): KPIs, PRA filing reconciliation, payment, category and staff commission breakdowns, Z-Report, CSV export |
+| `/staff` | Add, edit, deactivate stylists and beauticians; commission percentages |
 | `/services` | Catalog & Tax Manager: add/edit services and retail goods, prices, tax overrides, active toggle |
 | `/settings` | PNTN / NTN / STRN, PRA e-IMS & FBR credentials, tax rates, tax-inclusive pricing |
 
@@ -23,7 +27,7 @@ price/discount overrides, **PRA 5% service tax** + **FBR 18% retail GST**, and 8
    ```bash
    npm install
    npx prisma db push     # creates the tables in Supabase
-   npm run db:seed        # 73 services, 5 sample retail products, 6 sample staff
+   npm run db:seed        # 73 services, 5 sample retail products, 6 placeholder staff (new database only)
    npm run dev            # http://localhost:3000
    ```
 4. **Vercel**: the Supabase integration provides `POSTGRES_PRISMA_URL` / `POSTGRES_URL_NON_POOLING`.
@@ -47,4 +51,19 @@ Service lines are posted to PRA e-IMS and retail lines to FBR POS (the `PostData
 Without credentials, invoices are saved with status `PENDING`. Failed or pending invoices can be re-sent from the receipt page.
 **Before going live**, check the endpoint URLs and the `PaymentMode` codes in `src/lib/fiscal.ts` against the integration documents issued with your POS IDs.
 
-Sample retail products and staff in `prisma/seed.ts` are placeholders. Replace them with real stock and staff.
+A voided invoice that had already been synced is followed by a credit note: the same payload with `InvoiceType: 3`,
+the credit note number (`CN-<invoice number>`) as `USIN` and the original invoice number as `RefUSIN`. Check these codes against
+your integration documents too. A failed credit note can be re-sent from the receipt page.
+
+## Reports (`/reports`)
+
+- Every figure counts **completed** invoices only. Voided invoices are listed separately and never add to revenue or tax.
+- Periods use Pakistan business days (00:00–24:00 Asia/Karachi). Weeks run Monday–Sunday.
+- **Gross Sales** is list value before discounts; **Net Revenue** is after discounts and before tax; **Total Collected** is net revenue plus tax.
+- **PRA reconciliation** splits PRA service tax into tax on `CASH` invoices (payable by the 15th of the next month) and tax on
+  card / JazzCash / EasyPaisa / bank transfer invoices (shown as bank-withheld). Confirm this treatment with your tax adviser before filing.
+- **Staff commission** = net revenue of the lines assigned to a stylist × the rate currently set in `/staff`.
+- **Z-Report**: one closing per business day, locked once saved. Variance = cash counted − (opening float + cash sales).
+
+Sample retail products in `prisma/seed.ts` are placeholders; replace them in `/services`. Placeholder staff are created only
+on a new database; manage the real team in `/staff`.
