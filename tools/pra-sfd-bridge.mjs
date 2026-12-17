@@ -52,8 +52,19 @@ const server = createServer(async (req, res) => {
     res.end(body);
   };
 
+  // Opening http://localhost:PORT/ in a browser tab shows that the bridge is running.
+  if (req.method === "GET" && !req.headers.origin) {
+    return send(200, `PRA SFD bridge is running.\nAccepting requests from: ${origin}\nForwarding to: ${sfdUrl}\n`, "text/plain");
+  }
+
   // Only the POS may use the bridge — other websites open in the browser are refused.
-  if (req.headers.origin !== origin) return send(403, JSON.stringify({ Code: "403", Response: "Origin not allowed" }));
+  if (req.headers.origin !== origin) {
+    console.error(
+      `${new Date().toISOString()} Refused request from origin ${req.headers.origin ?? "(none)"} — ` +
+        `the bridge was started with --origin ${origin}. Restart it with the POS address exactly as the browser shows it.`,
+    );
+    return send(403, JSON.stringify({ Code: "403", Response: "Origin not allowed" }));
+  }
   if (req.method === "OPTIONS") return send(204, "");
   if (req.method !== "POST") return send(405, JSON.stringify({ Code: "405", Response: "POST only" }));
 
