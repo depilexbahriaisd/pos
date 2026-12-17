@@ -5,6 +5,7 @@ import { formatPKR } from "@/lib/pricing-tax";
 import { PAYMENT_LABELS } from "@/lib/types";
 import { addDays, formatPkDateTime, pkDateString, pkDayStart } from "@/lib/dates";
 import VoidInvoiceButton from "@/components/invoices/VoidInvoiceButton";
+import MarkTestInvoiceButton from "@/components/invoices/MarkTestInvoiceButton";
 
 export const dynamic = "force-dynamic";
 
@@ -84,8 +85,10 @@ export default async function InvoicesPage() {
             )}
             {invoices.map((inv) => {
               const isVoided = inv.status === "VOIDED";
+              const isTest = inv.status === "TEST";
+              const struck = isVoided || isTest;
               return (
-                <tr key={inv.id} className={`border-t border-gray-100 hover:bg-gray-50 ${isVoided ? "text-gray-400" : ""}`}>
+                <tr key={inv.id} className={`border-t border-gray-100 hover:bg-gray-50 ${struck ? "text-gray-400" : ""}`}>
                   <td className="px-3 py-2 font-mono">
                     <Link href={`/invoices/${inv.id}`} className="text-brand-dark hover:underline">
                       {inv.invoiceNumber}
@@ -94,8 +97,8 @@ export default async function InvoicesPage() {
                   <td className="whitespace-nowrap px-3 py-2">{formatPkDateTime(inv.createdAt)}</td>
                   <td className="px-3 py-2">{inv.client?.name ?? "Walk-in"}</td>
                   <td className="px-3 py-2">{PAYMENT_LABELS[inv.paymentMethod]}</td>
-                  <td className={`px-3 py-2 text-right ${isVoided ? "line-through" : ""}`}>{formatPKR(inv.totalTaxAmount)}</td>
-                  <td className={`px-3 py-2 text-right font-semibold ${isVoided ? "line-through" : ""}`}>
+                  <td className={`px-3 py-2 text-right ${struck ? "line-through" : ""}`}>{formatPKR(inv.totalTaxAmount)}</td>
+                  <td className={`px-3 py-2 text-right font-semibold ${struck ? "line-through" : ""}`}>
                     {formatPKR(inv.grandTotal)}
                   </td>
                   <td className="px-3 py-2">
@@ -104,6 +107,8 @@ export default async function InvoicesPage() {
                         <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-medium text-red-800">VOIDED</span>
                         <span className="mt-0.5 block font-mono text-[11px] text-gray-500">{inv.creditNoteNumber}</span>
                       </span>
+                    ) : isTest ? (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">TEST</span>
                     ) : (
                       <span className="rounded bg-green-100 px-1.5 py-0.5 text-[11px] font-medium text-green-800">COMPLETED</span>
                     )}
@@ -123,15 +128,25 @@ export default async function InvoicesPage() {
                     )}
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {!isVoided && (
-                      <VoidInvoiceButton
-                        variant="link"
-                        invoiceId={inv.id}
-                        invoiceNumber={inv.invoiceNumber}
-                        totalLabel={formatPKR(inv.grandTotal)}
-                        wasSynced={inv.praStatus === "SYNCED"}
-            fbrSynced={inv.fbrStatus === "SYNCED"}
-                      />
+                    {inv.status === "COMPLETED" && (
+                      <div className="flex flex-col items-end gap-1">
+                        <VoidInvoiceButton
+                          variant="link"
+                          invoiceId={inv.id}
+                          invoiceNumber={inv.invoiceNumber}
+                          totalLabel={formatPKR(inv.grandTotal)}
+                          wasSynced={inv.praStatus === "SYNCED"}
+                          fbrSynced={inv.fbrStatus === "SYNCED"}
+                        />
+                        {inv.praStatus !== "SYNCED" && inv.fbrStatus !== "SYNCED" && (
+                          <MarkTestInvoiceButton
+                            variant="link"
+                            invoiceId={inv.id}
+                            invoiceNumber={inv.invoiceNumber}
+                            totalLabel={formatPKR(inv.grandTotal)}
+                          />
+                        )}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -140,7 +155,7 @@ export default async function InvoicesPage() {
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-gray-500">Showing the latest 100 invoices. “CN” = credit note status for a voided invoice.</p>
+      <p className="text-xs text-gray-500">Showing the latest 100 invoices. “CN” = credit note status for a voided invoice. TEST = demo sale, never reported and left out of all totals.</p>
     </div>
   );
 }

@@ -41,6 +41,8 @@ export interface ReceiptData {
   praStatus: string;
   fbrInvoiceNumber: string | null;
   fbrStatus: string;
+  /** True for a test / demo sale (never reported to PRA or FBR). */
+  isTest?: boolean;
   /** Set when the invoice has been voided. */
   voided?: { creditNoteNumber: string | null; voidedAt: string | null; reason: string | null } | null;
   lines: ReceiptLine[];
@@ -133,8 +135,14 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
         {data.branch.ntnNumber && <p>NTN: {data.branch.ntnNumber}</p>}
         {data.branch.strnNumber && <p>STRN: {data.branch.strnNumber}</p>}
         {data.branch.praPosId && <p>PRA POS ID: {data.branch.praPosId}</p>}
-        <p className="mt-1 font-bold">{data.voided ? "CREDIT NOTE" : "SALES TAX INVOICE"}</p>
+        <p className="mt-1 font-bold">{data.isTest ? "TEST INVOICE" : data.voided ? "CREDIT NOTE" : "SALES TAX INVOICE"}</p>
       </div>
+      {data.isTest && (
+        <div className="my-1.5 border-2 border-black px-1 py-1 text-center">
+          <p className="text-[13px] font-bold">*** TEST / DEMO ***</p>
+          <p>Not a tax invoice. Not reported to PRA / FBR.</p>
+        </div>
+      )}
       {data.voided && (
         <div className="my-1.5 border-2 border-black px-1 py-1 text-center">
           <p className="text-[13px] font-bold">*** VOIDED ***</p>

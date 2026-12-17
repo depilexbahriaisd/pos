@@ -70,8 +70,9 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
               )}
               {client.invoices.map((inv) => {
                 const isVoided = inv.status === "VOIDED";
+                const isTest = inv.status === "TEST";
                 return (
-                  <tr key={inv.id} className={`border-t border-gray-100 align-top ${isVoided ? "text-gray-400" : ""}`}>
+                  <tr key={inv.id} className={`border-t border-gray-100 align-top ${isVoided || isTest ? "text-gray-400" : ""}`}>
                     <td className="whitespace-nowrap px-3 py-2 font-mono">
                       <Link href={`/invoices/${inv.id}`} className="text-brand-dark hover:underline">
                         {inv.invoiceNumber}
@@ -81,13 +82,18 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                           VOIDED
                         </span>
                       )}
+                      {isTest && (
+                        <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[11px] font-medium text-amber-800">
+                          TEST
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">{formatPkDateTime(inv.createdAt)}</td>
                     <td className="px-3 py-2">
                       {inv.lineItems.map((l) => (l.quantity > 1 ? `${l.itemName} ×${l.quantity}` : l.itemName)).join(", ")}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">{PAYMENT_LABELS[inv.paymentMethod]}</td>
-                    <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold ${isVoided ? "line-through" : ""}`}>
+                    <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold ${isVoided || isTest ? "line-through" : ""}`}>
                       {formatPKR(inv.grandTotal)}
                     </td>
                   </tr>

@@ -286,7 +286,7 @@ const buyerOf = (invoice: { client: { name: string; phone: string } | null }): B
  */
 export async function syncInvoiceToTaxAuthorities(invoiceId: string, settings: TaxSettings): Promise<void> {
   const invoice = await loadInvoice(invoiceId);
-  if (!invoice) return;
+  if (!invoice || invoice.status === "TEST") return; // test sales are never reported
 
   const buyer = buyerOf(invoice);
   const praLines = invoice.lineItems.filter((l) => l.taxAuthority === "PRA");
@@ -345,6 +345,7 @@ function localSfdUrl(settings: TaxSettings): string | null {
 
 /** Which PRA document, if any, is still waiting to go through the local SFD. */
 function localSfdKind(invoice: Pick<Invoice, "status" | "praStatus" | "praCreditStatus">): FiscalDocumentKind | null {
+  if (invoice.status === "TEST") return null;
   if (invoice.status === "VOIDED") return due(invoice.praCreditStatus) ? "CREDIT" : null;
   return due(invoice.praStatus) ? "SALE" : null;
 }

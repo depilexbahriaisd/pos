@@ -51,6 +51,7 @@ enum TaxAuthority {
 enum InvoiceStatus {
   COMPLETED
   VOIDED
+  TEST // test / demo sale: never reported to PRA or FBR, left out of all totals
 }
 
 enum AppointmentStatus {

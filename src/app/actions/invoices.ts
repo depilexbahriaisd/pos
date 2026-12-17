@@ -80,3 +80,73 @@ export async function voidInvoice(invoiceId: string, reason: string): Promise<Vo
 }
 
 class VoidError extends Error {}
+
+export type MarkTestResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Mark a completed invoice as a test / demo sale.
+ * Allowed only while neither PRA nor FBR has accepted it: a reported sale is a
+ * real tax record and must be voided with a credit note instead. The invoice
+ * keeps its number but leaves all revenue, tax and client totals, and is never
+ * sent to PRA or FBR.
+ */
+export async function markInvoiceAsTest(invoiceId: string): Promise<MarkTestResult> {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const invoice = await tx.invoice.findUnique({
+        where: { id: invoiceId },
+        select: {
+          status: true,
+          praStatus: true,
+          fbrStatus: true,
+          praResponseLog: true,
+          fbrResponseLog: true,
+          clientId: true,
+          grandTotal: true,
+        },
+      });
+      if (!invoice) throw new VoidError("Invoice not found.");
+      if (invoice.status === "TEST") throw new VoidError("This invoice is already marked as a test.");
+      if (invoice.status !== "COMPLETED") throw new VoidError("A voided invoice cannot be marked as a test.");
+      if (invoice.praStatus === "SYNCED" || invoice.fbrStatus === "SYNCED") {
+        throw new VoidError("This sale was already reported to PRA / FBR. Void it with a credit note instead.");
+      }
+
+      const note = `[${new Date().toISOString()}] Marked as a test invoice — not reported.`;
+      const withNote = (log: string | null) => `${log ? `${log}\n` : ""}${note}`.slice(-6000);
+      const updated = await tx.invoice.updateMany({
+        // The guards stop a race with a sync that finishes at the same moment.
+        where: { id: invoiceId, status: "COMPLETED", praStatus: { not: "SYNCED" }, fbrStatus: { not: "SYNCED" } },
+        data: {
+          status: "TEST",
+          praStatus: "NOT_APPLICABLE",
+          fbrStatus: "NOT_APPLICABLE",
+          praResponseLog: withNote(invoice.praResponseLog),
+          fbrResponseLog: withNote(invoice.fbrResponseLog),
+        },
+      });
+      if (updated.count !== 1) throw new VoidError("This invoice changed meanwhile. Reload the page and try again.");
+
+      if (invoice.clientId) {
+        await tx.client.update({
+          where: { id: invoice.clientId },
+          data: {
+            totalVisits: { decrement: 1 },
+            totalSpent: { decrement: invoice.grandTotal },
+            loyaltyPoints: { decrement: Math.floor(invoice.grandTotal / 100) },
+          },
+        });
+      }
+    });
+
+    revalidatePath("/invoices");
+    revalidatePath(`/invoices/${invoiceId}`);
+    revalidatePath("/reports");
+    revalidatePath("/clients");
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof VoidError) return { ok: false, error: err.message };
+    console.error("markInvoiceAsTest failed", err);
+    return { ok: false, error: "Could not update the invoice. Check the connection and try again." };
+  }
+}

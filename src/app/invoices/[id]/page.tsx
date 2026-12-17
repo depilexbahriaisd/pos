@@ -4,6 +4,7 @@ import { getSettings } from "@/lib/settings";
 import ThermalReceipt, { type ReceiptData } from "@/components/receipt/ThermalReceipt";
 import ReceiptActions from "@/components/receipt/ReceiptActions";
 import VoidInvoiceButton from "@/components/invoices/VoidInvoiceButton";
+import MarkTestInvoiceButton from "@/components/invoices/MarkTestInvoiceButton";
 import { formatPKR } from "@/lib/pricing-tax";
 import { formatPkDateTime } from "@/lib/dates";
 
@@ -49,6 +50,7 @@ export default async function InvoicePage({
     praStatus: invoice.praStatus,
     fbrInvoiceNumber: invoice.fbrInvoiceNumber,
     fbrStatus: invoice.fbrStatus,
+    isTest: invoice.status === "TEST",
     voided:
       invoice.status === "VOIDED"
         ? {
@@ -86,11 +88,15 @@ export default async function InvoicePage({
   };
 
   const isVoided = invoice.status === "VOIDED";
+  const isTest = invoice.status === "TEST";
   const due = (s: string) => s === "PENDING" || s === "FAILED";
   // A voided invoice is never re-sent as a sale; only its credit note can be retried.
-  const canRetrySync = isVoided
-    ? due(invoice.praCreditStatus) || due(invoice.fbrCreditStatus)
-    : due(invoice.praStatus) || due(invoice.fbrStatus);
+  // A test invoice is never sent at all.
+  const canRetrySync = isTest
+    ? false
+    : isVoided
+      ? due(invoice.praCreditStatus) || due(invoice.fbrCreditStatus)
+      : due(invoice.praStatus) || due(invoice.fbrStatus);
 
   // Latest log entry for anything still waiting, so staff can see why.
   const lastLine = (log: string | null) => log?.trim().split("\n").pop()?.slice(0, 400) ?? "";
@@ -103,11 +109,11 @@ export default async function InvoicePage({
     <div className="py-2">
       <ReceiptActions
         invoiceId={invoice.id}
-        autoPrint={print === "1" && !isVoided}
+        autoPrint={print === "1" && !isVoided && !isTest}
         canRetrySync={canRetrySync}
         retryLabel={isVoided ? "Retry credit note sync" : "Retry PRA/FBR sync"}
       >
-        {!isVoided && (
+        {invoice.status === "COMPLETED" && (
           <VoidInvoiceButton
             invoiceId={invoice.id}
             invoiceNumber={invoice.invoiceNumber}
@@ -116,7 +122,23 @@ export default async function InvoicePage({
             fbrSynced={invoice.fbrStatus === "SYNCED"}
           />
         )}
+        {invoice.status === "COMPLETED" && invoice.praStatus !== "SYNCED" && invoice.fbrStatus !== "SYNCED" && (
+          <MarkTestInvoiceButton
+            invoiceId={invoice.id}
+            invoiceNumber={invoice.invoiceNumber}
+            totalLabel={formatPKR(invoice.grandTotal)}
+          />
+        )}
       </ReceiptActions>
+      {isTest && (
+        <div className="no-print mx-auto mb-4 w-full max-w-md rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-semibold">Test invoice</p>
+          <p className="mt-1">
+            This was a demo or practice sale. It is not sent to PRA or FBR and is left out of all sales, tax, cash and
+            client totals.
+          </p>
+        </div>
+      )}
       {isVoided && (
         <div className="no-print mx-auto mb-4 w-full max-w-md rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
           <p className="font-semibold">
