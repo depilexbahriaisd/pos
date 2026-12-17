@@ -18,6 +18,7 @@
  *   --origin  (required) the POS web address, exactly as in the browser, no trailing slash
  *   --port    port to listen on (default 8525)
  *   --sfd     SFD address (default http://localhost:8524/api/IMSFiscal/GetInvoiceNumberByModel)
+ *   --quiet   don't print each request body and full SFD response (printed by default)
  */
 import { createServer } from "node:http";
 
@@ -29,6 +30,7 @@ function arg(name, fallback) {
 const origin = arg("origin", "").replace(/\/+$/, "");
 const port = Number(arg("port", "8525"));
 const sfdUrl = arg("sfd", "http://localhost:8524/api/IMSFiscal/GetInvoiceNumberByModel");
+const quiet = process.argv.includes("--quiet");
 
 if (!/^https?:\/\/[^/]+$/.test(origin) || !Number.isInteger(port)) {
   console.error("Usage: node pra-sfd-bridge.mjs --origin https://YOUR-POS-ADDRESS [--port 8525] [--sfd URL]");
@@ -58,14 +60,16 @@ const server = createServer(async (req, res) => {
   try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    if (!quiet) console.log(`${new Date().toISOString()} → SFD request body:\n${body.toString("utf8")}`);
     const sfd = await fetch(sfdUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: Buffer.concat(chunks),
+      body,
       signal: AbortSignal.timeout(7000),
     });
     const text = await sfd.text();
-    console.log(`${new Date().toISOString()} SFD HTTP ${sfd.status} ${text.slice(0, 200)}`);
+    console.log(`${new Date().toISOString()} ← SFD HTTP ${sfd.status} ${quiet ? text.slice(0, 200) : text}`);
     send(sfd.status, text, sfd.headers.get("content-type") ?? "application/json");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

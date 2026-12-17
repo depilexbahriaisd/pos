@@ -75,7 +75,11 @@ function sum(values: number[]): number {
   return fromPaisa(values.reduce((a, v) => a + toPaisa(v), 0));
 }
 
-/** "YYYY-MM-DD HH:mm:ss" in Pakistan time. */
+/**
+ * "YYYY-MM-DDTHH:mm:ss" in Pakistan time, no offset suffix: ISO 8601 that
+ * ASP.NET Core (System.Text.Json) binds to System.DateTime. A space instead
+ * of the "T" fails model binding on the PRA SFD with HTTP 400.
+ */
 function pkDateTime(d: Date): string {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Karachi",
@@ -85,10 +89,10 @@ function pkDateTime(d: Date): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hourCycle: "h23", // never "24" at midnight
   }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
 /* ------------------------------------------------------------------ PRA */
