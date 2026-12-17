@@ -97,6 +97,17 @@ function pkDateTime(d: Date): string {
 
 /* ------------------------------------------------------------------ PRA */
 
+const PRA_DEFAULT_BUYER = "Walk in Customer";
+
+/** PRA rejects buyer names with anything but letters and spaces ("Walk-in" → "Walk in"). */
+function praBuyerName(name: string): string {
+  const clean = name.replace(/[^A-Za-z ]+/g, " ").replace(/ {2,}/g, " ").trim();
+  return clean || PRA_DEFAULT_BUYER;
+}
+
+/** PRA wants the PCT/HS code as digits only ("9810.0000" → "98100000"). */
+const praPctCode = (code: string | null): string => (code ?? "").replace(/\D/g, "");
+
 function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: string, buyer: Buyer, kind: FiscalDocumentKind) {
   const isCredit = kind === "CREDIT";
   const refUsin = isCredit ? invoice.invoiceNumber : null;
@@ -107,7 +118,7 @@ function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: 
     DateTime: pkDateTime(isCredit ? (invoice.voidedAt ?? new Date()) : invoice.createdAt),
     BuyerPNTN: "",
     BuyerCNIC: "",
-    BuyerName: buyer.name,
+    BuyerName: praBuyerName(buyer.name),
     BuyerPhoneNumber: buyer.phone,
     TotalBillAmount: sum(lines.map((l) => l.lineTotal)),
     TotalQuantity: lines.reduce((a, l) => a + l.quantity, 0),
@@ -122,7 +133,7 @@ function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: 
       ItemCode: l.itemCode,
       ItemName: l.itemName,
       Quantity: l.quantity,
-      PCTCode: l.serviceItem.pctOrHsCode,
+      PCTCode: praPctCode(l.serviceItem.pctOrHsCode),
       TaxRate: l.taxRate,
       SaleValue: l.taxableAmount,
       TotalAmount: l.lineTotal,
