@@ -105,26 +105,39 @@ function praBuyerName(name: string): string {
 const praPctCode = (code: string | null): string => (code ?? "").replace(/\D/g, "");
 
 /**
- * PRA checks every item as TaxCharged = round(SaleValue × TaxRate) and
- * TotalAmount = SaleValue + TaxCharged − Discount, but it charges tax on
- * SaleValue before the discount. Tax belongs on the discounted value, so the
- * discount is folded into SaleValue and sent as 0: SaleValue is the line's
- * discounted value without tax, and TotalAmount is what the client paid.
+ * How the PRA POS Component checks an item:
+ *   line value  = SaleValue × Quantity        (SaleValue is per unit)
+ *   TaxCharged  = round(line value × TaxRate)
+ *   TotalAmount = line value + TaxCharged − Discount
+ *   TotalSaleValue = Σ SaleValue × Quantity
+ * It charges tax before the discount, but tax belongs on the discounted value,
+ * so the discount is folded into the price and sent as 0.
  *
- * Our stored tax backs out of the paid amount (net − round(net / 1.05)), which
- * can differ by a paisa from round(SaleValue × rate). SaleValue is nudged by up
- * to 2 paisa so SaleValue + its tax lands exactly on the paid amount.
- * Some amounts cannot be reached (s + round(s × rate) skips values); those
- * lines are reported 1 paisa off what was paid, still consistent for PRA.
+ * The per-unit value is chosen so line value + tax lands on what the client
+ * paid for the line. Not every amount can be hit (q × u + round(q × u × rate)
+ * moves in steps of about q paisa); the nearest is used, so a line can be
+ * reported a paisa or so off what was paid while staying consistent for PRA.
  * Everything is summed in paisa so the bill totals equal the item sums exactly.
  */
 function praItemAmounts(l: FiscalLine) {
+  const qty = Math.max(1, l.quantity);
   const paid = toPaisa(l.lineTotal);
-  const taxOn = (sale: number) => Math.round((sale * l.taxRate) / 100);
-  const stored = toPaisa(l.taxableAmount);
-  const saleValue = [0, -1, 1, -2, 2].map((d) => stored + d).find((s) => s + taxOn(s) === paid) ?? stored;
-  const tax = taxOn(saleValue);
-  return { line: l, saleValue, tax, discount: 0, total: saleValue + tax };
+  const taxOn = (lineValue: number) => Math.round((lineValue * l.taxRate) / 100);
+  const guess = Math.round((paid * 100) / ((100 + l.taxRate) * qty));
+  let unit = guess;
+  let best = Infinity;
+  for (let d = -3; d <= 3; d++) {
+    const u = guess + d;
+    if (u < 0) continue;
+    const gap = Math.abs(qty * u + taxOn(qty * u) - paid);
+    if (gap < best || (gap === best && Math.abs(d) < Math.abs(unit - guess))) {
+      best = gap;
+      unit = u;
+    }
+  }
+  const lineValue = qty * unit;
+  const tax = taxOn(lineValue);
+  return { line: l, quantity: qty, unit, lineValue, tax, discount: 0, total: lineValue + tax };
 }
 
 function praAmounts(lines: FiscalLine[]) {
@@ -132,7 +145,8 @@ function praAmounts(lines: FiscalLine[]) {
   const total = (pick: (i: (typeof items)[number]) => number) => items.reduce((a, i) => a + pick(i), 0);
   return {
     items,
-    saleValue: total((i) => i.saleValue),
+    quantity: total((i) => i.quantity),
+    saleValue: total((i) => i.lineValue),
     tax: total((i) => i.tax),
     discount: total((i) => i.discount),
     bill: total((i) => i.total),
@@ -153,7 +167,7 @@ function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: 
     BuyerName: praBuyerName(buyer.name),
     BuyerPhoneNumber: buyer.phone,
     TotalBillAmount: fromPaisa(amounts.bill),
-    TotalQuantity: lines.reduce((a, l) => a + l.quantity, 0),
+    TotalQuantity: amounts.quantity,
     TotalSaleValue: fromPaisa(amounts.saleValue),
     TotalTaxCharged: fromPaisa(amounts.tax),
     Discount: fromPaisa(amounts.discount),
@@ -161,13 +175,13 @@ function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: 
     PaymentMode: PRA_PAYMENT_MODE[invoice.paymentMethod],
     RefUSIN: refUsin,
     InvoiceType: PRA_INVOICE_TYPE[kind],
-    Items: amounts.items.map(({ line: l, saleValue, tax, discount, total }) => ({
+    Items: amounts.items.map(({ line: l, quantity, unit, tax, discount, total }) => ({
       ItemCode: l.itemCode,
       ItemName: l.itemName,
-      Quantity: l.quantity,
+      Quantity: quantity,
       PCTCode: praPctCode(l.serviceItem.pctOrHsCode),
       TaxRate: l.taxRate,
-      SaleValue: fromPaisa(saleValue),
+      SaleValue: fromPaisa(unit),
       TotalAmount: fromPaisa(total),
       TaxCharged: fromPaisa(tax),
       Discount: fromPaisa(discount),
@@ -391,7 +405,12 @@ export async function buildLocalSfdJob(invoiceId: string, settings: TaxSettings)
   const kind = localSfdKind(invoice);
   const lines = invoice.lineItems.filter((l) => l.taxAuthority === "PRA");
   if (!kind || lines.length === 0) return null;
-  return { url, kind, payload: buildPraPayload(invoice, lines, settings.praPosId, buyerOf(invoice), kind) };
+  const payload = buildPraPayload(invoice, lines, settings.praPosId, buyerOf(invoice), kind);
+  console.info(
+    `PRA local SFD ${kind} ${payload.USIN}: TotalSaleValue=${payload.TotalSaleValue} ` +
+      `TotalTaxCharged=${payload.TotalTaxCharged} TotalBillAmount=${payload.TotalBillAmount} Items=${JSON.stringify(payload.Items)}`,
+  );
+  return { url, kind, payload };
 }
 
 export type RecordLocalSfdResult =
