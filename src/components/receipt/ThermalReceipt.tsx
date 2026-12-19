@@ -1,7 +1,7 @@
 "use client";
 
 import { QRCodeSVG } from "qrcode.react";
-import { formatPKR } from "@/lib/pricing-tax";
+import { formatPKR, fromPaisa, toPaisa } from "@/lib/pricing-tax";
 import { PAYMENT_LABELS } from "@/lib/types";
 
 export interface ReceiptLine {
@@ -61,6 +61,33 @@ export interface ReceiptData {
 
 const money = (n: number) => formatPKR(n).replace("Rs. ", "");
 
+/**
+ * One authority's taxable value and tax for the totals block, worked out once
+ * on its total rather than summed from per-line rounded tax, so the receipt
+ * never shows a 0.01 drift (e.g. 9,500 / 1.05 = 9,047.62, tax 452.38).
+ * Per-line tax stays as stored and is what goes to PRA. With mixed rates
+ * there is no single divisor, so the stored totals are shown.
+ */
+function authorityTotals(
+  lines: ReceiptLine[],
+  authority: "PRA" | "FBR",
+  taxInclusive: boolean,
+  storedTaxable: number,
+  storedTax: number,
+): { taxable: number; tax: number } {
+  const own = lines.filter((l) => l.taxAuthority === authority);
+  const rates = new Set(own.map((l) => l.taxRate));
+  if (own.length === 0 || rates.size !== 1) return { taxable: storedTaxable, tax: storedTax };
+  const rate = [...rates][0];
+  if (taxInclusive) {
+    const total = own.reduce((a, l) => a + toPaisa(l.lineTotal), 0);
+    const taxable = Math.round((total * 100) / (100 + rate));
+    return { taxable: fromPaisa(taxable), tax: fromPaisa(total - taxable) };
+  }
+  const taxable = own.reduce((a, l) => a + toPaisa(l.taxableAmount), 0);
+  return { taxable: fromPaisa(taxable), tax: fromPaisa(Math.round((taxable * rate) / 100)) };
+}
+
 function Dash() {
   return <div className="my-1.5 border-t border-dashed border-black" />;
 }
@@ -119,6 +146,9 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
 
   const hasPra = data.lines.some((l) => l.taxAuthority === "PRA");
   const hasFbr = data.lines.some((l) => l.taxAuthority === "FBR");
+
+  const pra = authorityTotals(data.lines, "PRA", data.branch.taxInclusivePricing, data.netTaxableServices, data.praServiceTaxAmount);
+  const fbr = authorityTotals(data.lines, "FBR", data.branch.taxInclusivePricing, data.netTaxableGoods, data.fbrGoodsTaxAmount);
 
   return (
     <div
@@ -187,7 +217,6 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
           </p>
           <Line left={`${l.quantity} x ${money(l.unitPrice)}`} right={money(l.quantity * l.unitPrice)} />
           {l.lineDiscount > 0 && <Line left="  Discount" right={`-${money(l.lineDiscount)}`} />}
-          <Line left={`  ${l.taxAuthority} tax @ ${l.taxRate}%`} right={money(l.taxAmount)} />
           {l.staffName && <p className="text-[10px]">  Stylist: {l.staffName}</p>}
         </div>
       ))}
@@ -197,14 +226,11 @@ export default function ThermalReceipt({ data }: { data: ReceiptData }) {
       <Line left="Gross Amount" right={money(data.grossItemsAmount)} />
       {data.itemDiscountsTotal > 0 && <Line left="Item Discounts" right={`-${money(data.itemDiscountsTotal)}`} />}
       {data.billDiscountAmount > 0 && <Line left="Bill Discount" right={`-${money(data.billDiscountAmount)}`} />}
-      {hasPra && <Line left="Taxable Services" right={money(data.netTaxableServices)} />}
-      {hasFbr && <Line left="Taxable Goods" right={money(data.netTaxableGoods)} />}
-      <Line
-        left={`PRA Service Tax (${label(praRates, data.branch.serviceTaxRate)})`}
-        right={money(data.praServiceTaxAmount)}
-      />
-      <Line left={`FBR GST (${label(fbrRates, data.branch.goodsTaxRate)})`} right={money(data.fbrGoodsTaxAmount)} />
-      <Line left="Total Tax" right={money(data.totalTaxAmount)} />
+      {hasPra && <Line left="Taxable Services" right={money(pra.taxable)} />}
+      {hasFbr && <Line left="Taxable Goods" right={money(fbr.taxable)} />}
+      <Line left={`PRA Service Tax (${label(praRates, data.branch.serviceTaxRate)})`} right={money(pra.tax)} />
+      <Line left={`FBR GST (${label(fbrRates, data.branch.goodsTaxRate)})`} right={money(fbr.tax)} />
+      <Line left="Total Tax" right={money(fromPaisa(toPaisa(pra.tax) + toPaisa(fbr.tax)))} />
       <Dash />
       <div className="flex justify-between text-[14px] font-bold">
         <span>TOTAL (PKR)</span>
