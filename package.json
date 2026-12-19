@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "next": "15.5.29",
     "qrcode.react": "^4.2.0",
     "react": "19.1.0",

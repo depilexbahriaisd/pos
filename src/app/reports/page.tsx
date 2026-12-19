@@ -65,12 +65,20 @@ export default async function ReportsPage({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">Sales &amp; Tax Reports</h1>
-        <a
-          href={`/reports/export?${query}`}
-          className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
-        >
-          Export CSV Report
-        </a>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={`/reports/export?${query}`}
+            className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+          >
+            Export CSV Report
+          </a>
+          <a
+            href={`/reports/export/pdf?${query}`}
+            className="rounded-lg border border-brand bg-white px-4 py-2 text-sm font-semibold text-brand-dark hover:bg-brand-light"
+          >
+            Export PDF Report
+          </a>
+        </div>
       </div>
 
       {/* ---------------- Period selection ---------------- */}
