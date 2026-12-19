@@ -105,21 +105,30 @@ function praBuyerName(name: string): string {
 const praPctCode = (code: string | null): string => (code ?? "").replace(/\D/g, "");
 
 /**
- * PRA checks every item as TotalAmount = SaleValue + TaxCharged − Discount, and
- * the bill as TotalBillAmount = TotalSaleValue + TotalTaxCharged − Discount.
- * Our stored taxableAmount is already net of the line's discount (item discount
- * plus its share of the bill discount), so SaleValue is the value before that
- * discount: taxableAmount + lineDiscount. Tax stays as charged on the discounted
- * value, and TotalAmount stays what the client paid for the line.
- * Everything is summed in paisa so the bill-level check has no rounding drift.
+ * PRA checks every item as TaxCharged = round(SaleValue × TaxRate) and
+ * TotalAmount = SaleValue + TaxCharged − Discount, but it charges tax on
+ * SaleValue before the discount. Tax belongs on the discounted value, so the
+ * discount is folded into SaleValue and sent as 0: SaleValue is the line's
+ * discounted value without tax, and TotalAmount is what the client paid.
+ *
+ * Our stored tax backs out of the paid amount (net − round(net / 1.05)), which
+ * can differ by a paisa from round(SaleValue × rate). SaleValue is nudged by up
+ * to 2 paisa so SaleValue + its tax lands exactly on the paid amount.
+ * Some amounts cannot be reached (s + round(s × rate) skips values); those
+ * lines are reported 1 paisa off what was paid, still consistent for PRA.
+ * Everything is summed in paisa so the bill totals equal the item sums exactly.
  */
+function praItemAmounts(l: FiscalLine) {
+  const paid = toPaisa(l.lineTotal);
+  const taxOn = (sale: number) => Math.round((sale * l.taxRate) / 100);
+  const stored = toPaisa(l.taxableAmount);
+  const saleValue = [0, -1, 1, -2, 2].map((d) => stored + d).find((s) => s + taxOn(s) === paid) ?? stored;
+  const tax = taxOn(saleValue);
+  return { line: l, saleValue, tax, discount: 0, total: saleValue + tax };
+}
+
 function praAmounts(lines: FiscalLine[]) {
-  const items = lines.map((l) => {
-    const discount = toPaisa(l.lineDiscount);
-    const tax = toPaisa(l.taxAmount);
-    const saleValue = toPaisa(l.taxableAmount) + discount;
-    return { line: l, saleValue, tax, discount, total: saleValue + tax - discount };
-  });
+  const items = lines.map(praItemAmounts);
   const total = (pick: (i: (typeof items)[number]) => number) => items.reduce((a, i) => a + pick(i), 0);
   return {
     items,
