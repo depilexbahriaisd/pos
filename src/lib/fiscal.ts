@@ -71,10 +71,6 @@ const pending = (message: string): SyncOutcome => ({
 const due = (s: SyncStatus) => s === "PENDING" || s === "FAILED";
 const appendLog = (prev: string | null, entry: string) => `${prev ? `${prev}\n` : ""}${entry}`.slice(-6000);
 
-function sum(values: number[]): number {
-  return fromPaisa(values.reduce((a, v) => a + toPaisa(v), 0));
-}
-
 /**
  * "YYYY-MM-DDTHH:mm:ss" in Pakistan time, no offset suffix: ISO 8601 that
  * ASP.NET Core (System.Text.Json) binds to System.DateTime. A space instead
@@ -108,9 +104,36 @@ function praBuyerName(name: string): string {
 /** PRA wants the PCT/HS code as digits only ("9810.0000" → "98100000"). */
 const praPctCode = (code: string | null): string => (code ?? "").replace(/\D/g, "");
 
+/**
+ * PRA checks every item as TotalAmount = SaleValue + TaxCharged − Discount, and
+ * the bill as TotalBillAmount = TotalSaleValue + TotalTaxCharged − Discount.
+ * Our stored taxableAmount is already net of the line's discount (item discount
+ * plus its share of the bill discount), so SaleValue is the value before that
+ * discount: taxableAmount + lineDiscount. Tax stays as charged on the discounted
+ * value, and TotalAmount stays what the client paid for the line.
+ * Everything is summed in paisa so the bill-level check has no rounding drift.
+ */
+function praAmounts(lines: FiscalLine[]) {
+  const items = lines.map((l) => {
+    const discount = toPaisa(l.lineDiscount);
+    const tax = toPaisa(l.taxAmount);
+    const saleValue = toPaisa(l.taxableAmount) + discount;
+    return { line: l, saleValue, tax, discount, total: saleValue + tax - discount };
+  });
+  const total = (pick: (i: (typeof items)[number]) => number) => items.reduce((a, i) => a + pick(i), 0);
+  return {
+    items,
+    saleValue: total((i) => i.saleValue),
+    tax: total((i) => i.tax),
+    discount: total((i) => i.discount),
+    bill: total((i) => i.total),
+  };
+}
+
 function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: string, buyer: Buyer, kind: FiscalDocumentKind) {
   const isCredit = kind === "CREDIT";
   const refUsin = isCredit ? invoice.invoiceNumber : null;
+  const amounts = praAmounts(lines);
   return {
     InvoiceNumber: "",
     POSID: Number(posId),
@@ -120,25 +143,25 @@ function buildPraPayload(invoice: InvoiceWithLines, lines: FiscalLine[], posId: 
     BuyerCNIC: "",
     BuyerName: praBuyerName(buyer.name),
     BuyerPhoneNumber: buyer.phone,
-    TotalBillAmount: sum(lines.map((l) => l.lineTotal)),
+    TotalBillAmount: fromPaisa(amounts.bill),
     TotalQuantity: lines.reduce((a, l) => a + l.quantity, 0),
-    TotalSaleValue: sum(lines.map((l) => l.taxableAmount)),
-    TotalTaxCharged: sum(lines.map((l) => l.taxAmount)),
-    Discount: sum(lines.map((l) => l.lineDiscount)),
+    TotalSaleValue: fromPaisa(amounts.saleValue),
+    TotalTaxCharged: fromPaisa(amounts.tax),
+    Discount: fromPaisa(amounts.discount),
     FurtherTax: 0,
     PaymentMode: PRA_PAYMENT_MODE[invoice.paymentMethod],
     RefUSIN: refUsin,
     InvoiceType: PRA_INVOICE_TYPE[kind],
-    Items: lines.map((l) => ({
+    Items: amounts.items.map(({ line: l, saleValue, tax, discount, total }) => ({
       ItemCode: l.itemCode,
       ItemName: l.itemName,
       Quantity: l.quantity,
       PCTCode: praPctCode(l.serviceItem.pctOrHsCode),
       TaxRate: l.taxRate,
-      SaleValue: l.taxableAmount,
-      TotalAmount: l.lineTotal,
-      TaxCharged: l.taxAmount,
-      Discount: l.lineDiscount,
+      SaleValue: fromPaisa(saleValue),
+      TotalAmount: fromPaisa(total),
+      TaxCharged: fromPaisa(tax),
+      Discount: fromPaisa(discount),
       FurtherTax: 0,
       InvoiceType: PRA_INVOICE_TYPE[kind],
       RefUSIN: refUsin,
