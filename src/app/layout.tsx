@@ -6,7 +6,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Depilex POS — Bahria Town Phase 7",
   description: "Point of sale for Depilex Salon & Beauty Clinic, Bahria Town Phase 7, Rawalpindi.",
-  icons: { icon: "/logo.png" },
+  icons: { icon: "/logo.png", apple: "/logo.png" },
 };
 
 const NAV = [
